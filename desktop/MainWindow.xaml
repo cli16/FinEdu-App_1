@@ -176,8 +176,8 @@
             <StackPanel Orientation="Horizontal" Margin="0,0,0,18">
                 <TextBlock Text="AI 教育工作台" FontSize="25" FontWeight="Bold"/>
             </StackPanel>
-            <UniformGrid x:Name="Modes" Grid.Row="1" Rows="1" Margin="0,0,-9,16" SizeChanged="ModesResized">
-                <RadioButton x:Name="TutorMode" Style="{StaticResource Mode}" Tag="&#xE8BD;" Content="知识答疑" Checked="ModeChanged"/>
+            <UniformGrid x:Name="Modes" Grid.Row="1" Rows="1" Margin="0,0,-9,16">
+                <RadioButton x:Name="TutorMode" Style="{StaticResource Mode}" Tag="&#xE8BD;" Content="知识答疑" Checked="ModeChanged" SizeChanged="ModesResized"/>
                 <RadioButton Style="{StaticResource Mode}" Tag="&#xE8A5;" Content="备课设计" Checked="ModeChanged"/>
                 <RadioButton Style="{StaticResource Mode}" Tag="&#xE70F;" Content="练习生成" Checked="ModeChanged"/>
                 <RadioButton Style="{StaticResource Mode}" Tag="&#xE9D5;" Content="作业点评" Checked="ModeChanged"/>

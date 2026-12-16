@@ -12,7 +12,7 @@ using System.Windows.Threading;
 
 namespace FinEduApp;
 
-internal record Mode(string Code, string Name, string Question, string Example);
+internal record Mode(string Code, string Name, string Question, string Example, bool TeacherOnly = false);
 
 internal sealed class ChatMessage(string role, string text, string state = "normal") : INotifyPropertyChanged
 {
@@ -91,11 +91,11 @@ public partial class MainWindow : Window
 
     private static readonly Mode[] Options = [
         new("tutor", "知识答疑", "你想弄懂什么？", "请用初中生能理解的例子，解释单利与复利的区别，并用 1000 元、年利率 3% 演示三年后的结果。"),
-        new("lesson", "备课设计", "这节课要教什么？", "为高一学生设计一节 45 分钟的概率入门课，以抽签游戏导入，包含分组活动和随堂评价。"),
+        new("lesson", "备课设计", "这节课要教什么？", "为高一学生设计一节 45 分钟的概率入门课，以抽签游戏导入，包含分组活动和随堂评价。", TeacherOnly: true),
         new("quiz", "练习生成", "想练习哪些知识点？", "为初二学生设计 5 道一次函数练习题，难度递增，包含一道生活应用题，答案与题目分开。"),
         new("review", "作业点评", "贴入原题和学生的作答", "原题：解方程 2(x - 3) = 8。学生作答：2x - 3 = 8，所以 x = 5.5。请指出出错步骤，并提供一道巩固练习。")
     ];
-    private readonly Backend service = new();
+    private readonly Backend service;
     private readonly CancellationTokenSource lifetime = new();
     private readonly ObservableCollection<Entry> entries = [];
     private readonly AppMeta meta = AppMeta.Load();
@@ -109,7 +109,7 @@ public partial class MainWindow : Window
     private bool modelCanRefresh;
     private int modelLoad;
     private Status? status;
-    private bool loginCancelled;
+    private bool teacher;
     private Mode mode = Options[0];
     private Entry? Selected => History.SelectedItem as Entry;
 
@@ -117,8 +117,10 @@ public partial class MainWindow : Window
     private bool Following => mode.Code == "tutor" && Selected is { IsConversation: true };
     private bool FollowingActive => mode.Code == "tutor" && Selected is { IsConversation: true, Active: true };
 
-    public MainWindow()
+    internal MainWindow(Backend service, Status status)
     {
+        this.service = service;
+        this.status = status;
         InitializeComponent();
         ApplyMeta();
         FitToWorkArea();
@@ -129,7 +131,8 @@ public partial class MainWindow : Window
         ModelSelector.ResetRequested += ResetModelSelection;
         ModelSelector.RefreshRequested += ReloadModelsAsync;
         Question.RenderTransform = Hint.RenderTransform = modeTextOffset;
-        ((RadioButton)Modes.Children[0]).IsChecked = true;
+        TutorMode.IsChecked = true;
+        ApplyAccountModes();
         UpdateComposer();
         Render();
         RenderModelMenu();
@@ -205,37 +208,39 @@ public partial class MainWindow : Window
 
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
-        if (await EnsureStartedAsync())
-        {
-            Prompt.Focus();
-            await ShowStatusAsync();
-        }
-        else if (loginCancelled) Close();
+        Prompt.Focus();
+        await ShowStatusAsync();
     }
 
-    private async Task<bool> EnsureStartedAsync()
+    private async Task<bool> ReconnectAsync()
     {
-        if (status != null && !service.AuthLost) return true;
         if (service.AuthLost) SetAccountState("登录已失效");
-        loginCancelled = false;
+        Account.IsEnabled = false;
         try
         {
             // A fresh backend needs a new process session; a live one only needs the account again.
             var auth = status == null ? await service.StartAsync(lifetime.Token)
                                       : await service.AuthState(lifetime.Token);
-            if (!await EnsureAuthenticatedAsync(auth))
+            if (auth.LoadError)
             {
-                if (loginCancelled)
+                service.Stop();
+                status = null;
+                throw new ServiceError("账户数据不可用，请检查本地账户文件。");
+            }
+            if (!auth.Authenticated)
+            {
+                var dialog = new LoginWindow(service, lifetime.Token, this);
+                if (dialog.ShowDialog() != true)
                 {
                     service.Stop();
+                    status = null;
                     SetAccountState("未登录");
                     KeyState.Text = "尚未登录，点击左下角账户重新登录。";
                     EmptyText.Text = "本地服务不可用，点击左下角账户重试";
-                    Account.IsEnabled = true;
-                    RefreshInput();
+                    return false;
                 }
-                return false;
             }
+            ApplyAccountModes();
             status = await service.Status(lifetime.Token);
             return true;
         }
@@ -243,29 +248,14 @@ public partial class MainWindow : Window
         {
             KeyState.Text = ex is ServiceError ? ex.Message : "本地服务启动失败，请检查依赖后重启。";
             EmptyText.Text = "本地服务不可用，点击左下角账户重试";
-            Account.IsEnabled = true;
-            RefreshInput();
             return false;
         }
         catch (Exception) when (lifetime.IsCancellationRequested) { return false; }
-    }
-
-    /// <summary>Signs a demo account in; the dialog is modal so nothing else runs meanwhile.</summary>
-    private async Task<bool> EnsureAuthenticatedAsync(AuthState auth)
-    {
-        if (auth.Authenticated) return true;
-        if (auth.LoadError)
+        finally
         {
-            SetAccountState("未登录");
-            KeyState.Text = "账户数据不可用，请检查本地账户文件。";
             Account.IsEnabled = true;
             RefreshInput();
-            return false;
         }
-        var dialog = new LoginWindow(service, null, lifetime.Token) { Owner = this };
-        if (dialog.ShowDialog() == true) return true;
-        loginCancelled = true;
-        return false;
     }
 
     private void OnBackendExited()
@@ -290,6 +280,31 @@ public partial class MainWindow : Window
     {
         AccountName.Text = text;
         AutomationProperties.SetName(Account, automationName ?? text);
+    }
+
+    private bool CanShow(Mode option) => teacher || !option.TeacherOnly;
+
+    private void ApplyAccountModes()
+    {
+        teacher = service.Username == "teacher";
+        if (!CanShow(mode))
+        {
+            TutorMode.IsChecked = true;
+            Prompt.Clear();
+        }
+
+        // Keep the child indices stable for ModeChanged and SelectJob. UniformGrid
+        // divides the row among non-collapsed children, even when its own size is unchanged.
+        for (var i = 0; i < Options.Length; i++)
+        {
+            var button = (RadioButton)Modes.Children[i];
+            var available = CanShow(Options[i]);
+            button.IsEnabled = available;
+            button.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
+        }
+        menuEntry = null;
+        History.Items.Filter = teacher ? null : item => CanShow(((Entry)item).Mode);
+        Render();
     }
 
     private Task ShowStatusAsync()
@@ -405,15 +420,16 @@ public partial class MainWindow : Window
     {
         if (status == null || service.AuthLost)
         {
-            if (!await EnsureStartedAsync() || status == null) return;
+            if (!await ReconnectAsync() || status == null) return;
             await ShowStatusAsync();
             return;
         }
         // A live session can switch between the two demo accounts; canceling keeps the current one.
         try
         {
-            var dialog = new LoginWindow(service, service.Username, lifetime.Token) { Owner = this };
+            var dialog = new LoginWindow(service, lifetime.Token, this, service.Username);
             if (dialog.ShowDialog() != true) return;
+            ApplyAccountModes();
             status = await service.Status(lifetime.Token);
             await ShowStatusAsync();
         }
@@ -512,7 +528,7 @@ public partial class MainWindow : Window
         LengthLabel.Text = mode.Code == "tutor"
             ? $"{Prompt.Text.Length} / 8000     Ctrl + Enter 发送"
             : $"{Prompt.Text.Length} / 8000        按下 Ctrl + Enter 进行提交";
-        Run.IsEnabled = status?.Configured == true && selectedModel != null &&
+        Run.IsEnabled = CanShow(mode) && status?.Configured == true && selectedModel != null &&
             !string.IsNullOrWhiteSpace(Prompt.Text) && Prompt.Text.Length <= 8000 && !FollowingActive;
     }
 
@@ -543,7 +559,6 @@ public partial class MainWindow : Window
             entry = new Entry(mode, promptText);
             entries.Insert(0, entry);
             if (entries.Count > MaxEntries) entries.Remove(entries.Last(x => !x.Active));
-            NoHistory.Visibility = Visibility.Collapsed;
             History.SelectedItem = entry;
             History.ScrollIntoView(entry);
         }
@@ -682,7 +697,8 @@ public partial class MainWindow : Window
     private void Render()
     {
         var item = Selected;
-        var count = entries.Count(x => x.Active);
+        NoHistory.Visibility = History.HasItems ? Visibility.Collapsed : Visibility.Visible;
+        var count = entries.Count(x => x.Active && CanShow(x.Mode));
         Counter.Text = count == 0 ? "" : $"{count} 个进行中";
         var conversation = item is { IsConversation: true };
         var tutorIdle = item == null && mode.Code == "tutor";
@@ -812,22 +828,22 @@ public partial class MainWindow : Window
     private async void MenuClearAll(object sender, RoutedEventArgs e)
     {
         menuEntry = null;
-        if (entries.Count == 0) return;
-        var question = entries.Any(x => x.Active)
+        var visible = History.Items.Cast<Entry>().ToList();
+        if (visible.Count == 0) return;
+        var question = visible.Any(x => x.Active)
             ? "清空全部会话与任务记录？进行中的任务将被取消。"
             : "清空全部会话与任务记录？";
         if (MessageBox.Show(this, question, "确认清空", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
-        foreach (var entry in entries.ToList())
+        foreach (var entry in visible)
         {
             entry.Dropped = true;
             if (entry.Active)
             {
                 try { entry.Update(await service.Cancel(entry.Info.Id, lifetime.Token)); } catch { }
             }
+            entries.Remove(entry);
         }
-        entries.Clear();
         History.SelectedItem = null;
-        NoHistory.Visibility = Visibility.Visible;
         UpdateComposer();
         Render();
     }
@@ -839,12 +855,11 @@ public partial class MainWindow : Window
         {
             try { entry.Update(await service.Cancel(entry.Info.Id, lifetime.Token)); } catch { }
         }
-        var index = entries.IndexOf(entry);
+        var index = History.Items.IndexOf(entry);
+        entries.Remove(entry);
         if (index < 0) return;
-        entries.RemoveAt(index);
-        NoHistory.Visibility = entries.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
-        if (ReferenceEquals(History.SelectedItem, entry) || History.SelectedItem == null)
-            History.SelectedItem = entries.Count == 0 ? null : entries[Math.Min(index, entries.Count - 1)];
+        if (History.SelectedItem == null && History.HasItems)
+            History.SelectedIndex = Math.Min(index, History.Items.Count - 1);
         UpdateComposer();
         Render();
     }

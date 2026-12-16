@@ -55,9 +55,9 @@ Get-Process FinEduApp -ErrorAction SilentlyContinue
 | `desktop/EffortSlider.cs` | 思考等级滑块控件：青蓝紫矢量波带 + 白色星芒旋钮；点击/拖动（拖动中实时预览档位与选中刻度，松手吸附提交）、键盘 `←`/`→`/`Home`/`End`；`EffortChosen` 回调；`SetState(options, currentEffort, enabled)` | 布局/视觉常量集中在顶部（当前 `PreferredHeight 82`、`TrackTop 10`、`TrackHeight 26`、`TicksCenterY 54`、`NameTop 66`、`KnobRadius 14`、`KnobCenterY 23` 等）；固定青蓝紫渐变（无家族主题/角色精灵/速度线）；改尺寸须同步 `ModelMenu.xaml` 的 `EffortControl.Height`、`ModelMenu.xaml.cs` 的 `EffortSurfaceWidth` 与 §7 轨道几何；参考 `THIRD_PARTY_NOTICES.md`，勿删 MIT 声明；`EffortSlider` 是 Grid，无 AutomationPeer，UIA 只能看到 `EffortName`（§8） |
 | `THIRD_PARTY_NOTICES.md` | 第三方来源、许可与修改说明（dsh-reasoning-effort MIT、Markdig BSD-2-Clause、WpfMath/XamlMath.Shared MIT + OFL-1.1） | 必须随仓库保留；新增 NuGet/开源依赖时同步 |
 | `desktop/Backend.cs` | 启动/握手/停子进程、HTTP 客户端、模型列表、账户认证（`StartAsync` 返回 `AuthState`；`AuthState` 含 `Accounts`、`Status`/`Login(username, password)`/`Logout`、`Username`/`AuthLost`、401 → `AuthRequired`）、口令 DPAPI 封装、`Exited` 事件、`Status`/`ModelInfo`/`JobInfo`/`ChatTurn`（`role`/`content`）记录、`Submit(..., history)` | 改接口字段必须同步 `backend/api.py` 与 `MainWindow.xaml.cs`；`history` 为空时不发送该字段；已无 `Configure`/`Forget`（密钥不再走 HTTP）、已无 `Setup`（`/auth/setup` 已移除） |
-| `desktop/LoginWindow.xaml` / `.xaml.cs` | 账户登录窗口「FinEdu 账户登录」：输入账户名（`AccountBox`，内置 demo 账户）+ 密码；界面不展示 demo 账户名或口令提示；模态、取消即未登录 | 不要用 `PasswordBox.Password` 回读口令；口令经 `Backend.Login(username, password)` 以 DPAPI 封装后提交；无首次设置/确认框/下拉选择；`AutomationId` 见 §8 |
+| `desktop/LoginWindow.xaml` / `.xaml.cs` | 独立启动登录页（`FinEdu-login.png`）：启动服务、登录、读取 `SignedInStatus`，失败留在原页；有 Owner 时为主窗口的紧凑切换/重连对话框，不重复启动服务 | 使用 `PasswordBox.SecurePassword` 与 `Backend.Login` 的 DPAPI 封装；不展示 demo 凭据；`AutomationId` 见 §8 |
 | `desktop/CaptionButtons.xaml` / `.xaml.cs` | 自绘标题栏按钮 + NativeWindow 命中测试（保证 Snap 布局、最大化可点） | 动窗口边缘/最大化前先读它和 `FitToWorkArea` |
-| `desktop/App.xaml` / `.xaml.cs` | 应用入口、共享画刷与按钮样式（`Primary` 等） | — |
+| `desktop/App.xaml` / `.xaml.cs` | 应用入口、共享画刷与按钮样式（`Primary` 等） | `OnExplicitShutdown` 下先显示独立登录窗；取消时释放后端并退出；成功后将同一个 `Backend` 和 `Status` 交给 `MainWindow`，切换为 `OnMainWindowClose`，由主窗口负责释放 |
 | `desktop/FinEduApp.slnx` | 解决方案文件（仅引用 `FinEduApp.csproj`），供 IDE / `dotnet build desktop\FinEduApp.slnx` 使用 | 项目文件增删时同步；发布构建入口仍是 csproj |
 | `backend/__main__.py` | 生成 session token、随机端口、stdout 握手、父进程 EOF 退出、uvicorn 配置 | 握手格式与 `Backend.StartAsync` 是契约；`log_level='critical'` 防污染 stdout |
 | `backend/api.py` | `create_app(token, vault, transport=None, accounts=None)`：会话 + 账户双层鉴权中间件、`/auth/*`、`/status`、`/jobs` 契约与大小限制、登录时按账户绑定 DeepSeek 密钥（`read_secret`/`bind_secret`）、`Submission.history`（`HistoryMessage(role, content)`，最多 24 条、每条 1–8000 字符、与 prompt 合计 ≤28000）、固定中文错误文案 | 错误文案前端会直接展示；不要回传上游错误正文；POST 上限 200000（PUT 与 `/auth/*` 4096）；`/credential` 与 `/auth/setup` 已删除；`GET /jobs` 的 `reasoning` 来自 `Job.view()`，不要在这里二次拼接 |
@@ -148,6 +148,8 @@ Get-Process FinEduApp -ErrorAction SilentlyContinue
 ## 6. 常见改动配方
 
 **加一种任务模式**（A + C + C 测试 + E 文档）
+现有模式的桌面可见性由 `Mode.TeacherOnly` 和 `ApplyAccountModes` 统一处理。仅 `lesson` 限教师界面；学生隐藏对应入口和历史，清空记录仅操作可见项。不要移除 `Modes.Children` 中的控件，`UniformGrid` 自动平分非折叠项；`TutorMode.SizeChanged` 在列数改变或窗口缩放时校准选中标记。后端未按账户限制任务类型。
+
 1. `backend/agent.py`：`ROLES` 加 `'<mode>': '<中文角色提示词>'`。
 2. `backend/api.py`：`Submission.mode` 的 `Literal[...]` 加新值。
 3. `desktop/MainWindow.xaml`：`UniformGrid x:Name="Modes"` 加一个 `RadioButton`（`Tag` 用 Segoe MDL2 图标码，`Checked="ModeChanged"`）。选中标记（`ModeAccent`）与切换动画按 `Options` / `Modes.Children` 的索引自动对齐，无需手调坐标；保持两者顺序一致即可。
@@ -218,6 +220,7 @@ Set-Location 'C:\Users\akanexxxx\Documents\Project\FinEdu-App-main'
 测试全部走 ASGI/mock transport 与临时 `%LOCALAPPDATA%` 替身；不要为测试写入真实密钥文件。`tests/test_metadata.py` 从仓库根读 `app-meta.json`，临时改动后务必还原。
 
 **UI 冒烟（UIA + 截图）**（F 包/任何 UI 改动）
+- 关闭所有实例，在 Release 构建后运行 `powershell -NoProfile -File .\tests\ui_login.ps1`。脚本隔离 `LOCALAPPDATA` 并移除子进程的 `FINEDU_DEEPSEEK_KEY`，检查独立登录、错误密码、主窗口交接、取消切换、账户切换、取消登录与关闭退出；加 `-UpdatePreviews` 可重截 `FinEdu-login.png` 和 `FinEdu-preview.png`。
 - 用 .NET `UIAutomationClient`：`AutomationElement.FromHandle((Get-Process FinEduApp).MainWindowHandle)`；窗口标题取 `Root.Current.Name`。
 - 关键点：`BrandName` 文本 = JSON `name`；`VersionPillText` = 大写 codename（隐藏时 UIA 仍可能返回元素但 `BoundingRectangle` 为 `Infinity`/`-Infinity`，判定"可见"必须要求正面积；隐藏时不要只按 Name 判断）；`KeyState` 显示配置态；`Account`/`Run`/`Stop`/`Copy` 的 `IsEnabled`；`History` 条目数；切换模式后 `Question` 文案变化。
 - 截图：`PrintWindow(hwnd, hdc, 2)` 到 1160×790 位图（窗口本体）；不要用全屏截图做预览（桌面有其他窗口/覆盖层）。UIA 的 `BoundingRectangle` 是屏幕坐标，像素采样要减去窗口 origin（`GetWindowRect`）。
@@ -262,12 +265,12 @@ Set-Location 'C:\Users\akanexxxx\Documents\Project\FinEdu-App-main'
 | 滑块视觉 | 青蓝紫渐变（`Fill`）随进度揭示，三层矢量波形随档位加速；白圆 28×28，左右边距 14；星芒、焦点环与落档反馈见 `DrawKnob` | 改配色/尺寸同步 `EffortSlider.cs` 顶部常量、`FinEdu-effort.png`、README 与 `THIRD_PARTY_NOTICES.md`；MIT 来源为代码与样式移植，不含角色精灵 |
 | `ResetDefault` / `RetryModels` / `NoticeText` | 恢复默认（默认模型 + 默认档位并关闭）、重试读取模型目录、错误/提示文本 | 无密钥或加载中时禁用；加载失败时 `RetryModels` 可见可用 |
 | 浮层关闭行为 | 点胶囊切换；点浮层外、移动/缩放窗口、应用失去前台、主视图 Esc 关闭；Popup 位于胶囊上方右对齐并随窗口宽度调整 | 思考视图 `Surface.Width=316`、其它视图 `360`；真实鼠标点在浮层行/滑块上会被主窗 `PreviewMouseDown` 隧道，代码用 `IsWithinMenu` 放行；owned 窗口不出现在顶层窗口枚举，需从主窗口 UIA 后代查 |
-| `Prompt` / `Answer` / `History` / `Modes` 子项 | 输入 / 单次任务结果（`MarkdownView`）/ 会话记录列表 / 四个模式 RadioButton | `Answer` 现为 `MarkdownView`（`AutomationProperties.Name` 同步为原始 Markdown/错误文本）；RadioButton 用 `SelectionItemPattern`，`InvokePattern` 不支持；`History` 条目文本为 `Title`（首问/重命名标题），行模板还含模式/时间 `Caption` 与状态 `Label`；**不要**假设条目 UIA Name 是整段内容 |
+| `Prompt` / `Answer` / `History` / `Modes` 子项 | 输入 / 单次任务结果（`MarkdownView`）/ 会话记录列表 / 教师四个、学生三个可见模式 RadioButton | `Answer` 现为 `MarkdownView`（`AutomationProperties.Name` 同步为原始 Markdown/错误文本）；RadioButton 用 `SelectionItemPattern`，`InvokePattern` 不支持；`History` 条目文本为 `Title`（首问/重命名标题），行模板还含模式/时间 `Caption` 与状态 `Label`；**不要**假设条目 UIA Name 是整段内容 |
 | `NoHistory` / `Counter` / `ResultTitle` / `ResultStatus` / `Empty` / `EmptyText` | 空历史提示 / 「N 个进行中」/ 结果区标题（`对话` 或 `生成结果`）/ 状态文本 / 空态栈 / 空态文案 | `Counter` 无进行中任务时为空串；`NoHistory` 仅无记录时可见；空态文案随模式与选中变化（`输入问题，开始一段对话`、`输入问题，或从示例开始`、`追问将显示在这里` 等） |
 | `ConversationScroll` / `ConversationList` / 气泡 `Body` | 对话滚动容器 / 气泡条目 / 每个气泡 `MarkdownView` | `Body` 现为 `MarkdownView`（`Compact=True`，`AutomationProperties.Name` 同步为原始文本；用户气泡设 `InvertSurface=True` 渲染反色白字公式，pending/error 设 `PlainMode=True`）；块级气泡内滚轮事件自动转发至 `ConversationScroll` |
 | 历史右键菜单（`Menu`/`MenuItem`） | 项：`重命名…`、`复制内容`、`删除…`、`清空全部历史…` | 原生 WPF ContextMenu，出现在主窗口 UIA 后代里（`MenuItem` 类型）；用真实右键或 `InvokePattern` 打开；右键行会原生改变 `History` 选中（预期）；右键空白区不弹；删除/清空确认是原生 MessageBox（`Window` 名称 `确认删除`/`确认清空`，按钮 `是(Y)`/`否(N)` 不在主窗树，需坐标或回车） |
 | 重命名窗口 | Window 标题 `重命名会话`；`Edit` `NameBox`（`AutomationProperties.Name=会话名称`）；`保存`/`取消`；`Error` 文本（空名时「名称不能为空。」） | `RenameWindow` 为独立 Window（`ShowInTaskbar=False`、`WindowStartupLocation=CenterOwner`）；预填当前标题，`NameBox` 最多 80 字符；保存后 `History` 条目文本与 `Entry.Title` 同步 |
-| 登录窗口 | `Window` 标题 `FinEdu 账户登录`；`Headline`/`Hint` 文本（`请输入账户名与密码。`，不展示 demo 凭据）；`AccountLabel`（`账户名`）；账户名输入框 `Edit` `AccountBox`（`AutomationProperties.Name=账户名`）；密码框 `Password`；`Error` 文本；按钮 `CancelButton`、`LoginButton`（`登录`） | owned 窗口，从主窗口 UIA 后代查找；用 UIA `ValuePattern` 填账户名与口令做自动化；无首次设置/确认框/下拉/头像/`AccountName`；未登录时账户按钮显示 `正在登录…`；取消登录会退出应用 |
+| 登录窗口 | `Window` 标题 `FinEdu 账户登录`；`Headline`/`Hint`、`AccountLabel`、`AccountBox`、`Password`、`Error`、`CancelButton`、`LoginButton` | 启动时为唯一顶层窗口，等 `LoginButton` 可用且显示「登录」后提交；成功后重新按进程 ID 获取新主窗。切换/重连时为主窗口的 owned 对话框。用 UIA `ValuePattern` 填账户名与口令；不展示 demo 凭据 |
 
 ## 9. 当前快照与已知限制
 
@@ -298,7 +301,7 @@ Set-Location 'C:\Users\akanexxxx\Documents\Project\FinEdu-App-main'
 10. PowerShell 的 `Set-Location` 不改变 .NET 进程 CWD：`[System.IO.File]::ReadAllText('相对路径')` 可能读到别处，脚本里一律用绝对路径；`git -C <repo>` 同理。
 11. 关闭/重启后端会取消该实例所有运行中任务（`change_key`/`cancel_all` 设计如此）；UI 会轮询到 `cancelled`。这是预期行为，不要当作 bug 修掉。
 12. 模型与思考选择不持久化：每次启动、换密钥或恢复连接后重新读取模型目录，模型/档位回到默认；`/models` 获取失败时无法提交任务（`Run` 禁用），需重试或检查密钥/网络。
-13. UIA 自动化注意：Popup/LoginWindow 是 owned 窗口，不出现在顶层窗口枚举里，需从主窗口 UIA 后代查找；`InvokePattern` 点浮层不会触发主窗 `PreviewMouseDown`，真实鼠标则会，两种输入都要按 §7 验证。
+13. UIA 自动化注意：启动登录页为顶层窗口；Popup 和切换/重连时的 LoginWindow 从主窗口 UIA 后代查找。`InvokePattern` 点浮层不会触发主窗 `PreviewMouseDown`，真实鼠标则会，两种输入都要按 §7 验证。
 14. 滑块未实现参考项目的设置面板：固定青蓝紫渐变与白色星芒圆钮，无家族切换、角色精灵、速度线、尺寸调节、winter/夜间变体与设置持久化。参考项目按 `dsh-reasoning-effort` 的 MIT 许可移植代码与样式（白色圆钮与交互；原像素特效已替换），修改说明见 `THIRD_PARTY_NOTICES.md`；未再分发原项目角色精灵/图片素材，未移植参考项目的其他 DSH 集成功能。
 15. 滑块无 AutomationPeer：`EffortSlider` 本体不出现在 UIA 树，`EffortName` 是唯一可读档位文本；自动化需用真实鼠标坐标/键盘或直接调用 `SetState`/`EffortChosen`；读屏器无法通过 RangeValue 模式操作滑块（后续可补自定义 Peer）。
 16. 滑块动画由 WPF `CompositionTarget.Rendering` 驱动，监听 `SystemParameters.ClientAreaAnimation`，关闭系统动画时直接到位；使用 DIP 矢量绘制，隐藏、禁用或停在「关闭」档时停止渲染。

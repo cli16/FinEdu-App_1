@@ -1,5 +1,5 @@
 <Application x:Class="FinEduApp.App" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" StartupUri="MainWindow.xaml">
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" ShutdownMode="OnExplicitShutdown">
     <Application.Resources>
         <SolidColorBrush x:Key="Ink" Color="#172F39"/>
         <SolidColorBrush x:Key="Muted" Color="#5B727B"/>
