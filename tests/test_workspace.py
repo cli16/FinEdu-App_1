@@ -117,29 +117,46 @@ class StudyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.reports), 3)
 
     async def test_memory_and_student_only_access(self):
-        note = '每天复习分配律'
-        r = await self.client.post('/workspace/note', json={'note': note})
-        self.assertEqual(r.json()['note'], note)
-        self.assertEqual((await self.client.post('/workspace/note', json={'note': 'a' * 501})).status_code, 422)
-        job = await self.submit()
-        self.assertNotIn(note, self.calls[-1][-1]['content'])
+        memory = '每天复习分配律'
+        self.result = '好的\nFINEDU_MEMORY:' + json.dumps(
+            {'kind': 'preference', 'content': memory, 'subject': '学习方法'}, ensure_ascii=False)
+        job = await self.submit('tutor')
+        self.assertEqual(job['answer'], '好的')
+        self.assertNotIn('FINEDU_MEMORY', job['answer'])
+        self.assertNotIn(memory, self.calls[-1][-1]['content'])
+        listed = (await self.client.get('/workspace/memories')).json()
+        self.assertEqual((listed['total'], listed['entries'][0]['source']), (1, '模型记忆'))
+        # Review does not inject memory; its auto weakness is recorded too.
+        self.result = '步骤需订正。\nFINEDU_GRADE:{"score":72.5,"topics":["代数"],"mistakes":["第一题：漏乘常数"]}'
+        reviewed = await self.submit()
+        self.assertNotIn(memory, self.calls[-1][-1]['content'])
+        self.assertIn('FINEDU_GRADE', self.calls[-1][0]['content'])
+        self.assertEqual((await self.snapshot())['total'], 1)
         data = await self.snapshot()
         self.assertEqual(data['rounds'][0]['mistakes'], ['第一题：漏乘常数'])
         self.assertNotIn('思考不保存', str(data))
         for mode in ('tutor', 'quiz'):
             await self.submit(mode)
-            self.assertIn(note, self.calls[-1][-1]['content'])
+            self.assertIn(memory, self.calls[-1][-1]['content'])
             self.assertIn('代数', self.calls[-1][-1]['content'])
+        # The review round automatically records a weakness for each missed topic.
+        listed = (await self.client.get('/workspace/memories')).json()
+        self.assertEqual(listed['total'], 2)
+        self.assertEqual(listed['byKind']['weakness'], 1)
+        self.assertIn('代数', listed['bySubject'])
         self.assertEqual((await self.snapshot())['total'], 1)
         await self.login('teacher')
         self.assertEqual((await self.client.get('/workspace')).status_code, 403)
-        self.assertEqual((await self.client.post('/workspace/note', json={'note': ''})).status_code, 403)
+        self.assertEqual((await self.client.get('/workspace/memories')).status_code, 403)
+        self.assertEqual((await self.client.post('/workspace/memories', json={'kind': 'note', 'content': 'x'})).status_code, 405)
+        self.assertEqual((await self.client.delete('/workspace/memories/' + listed['entries'][0]['id'])).status_code, 403)
         self.assertEqual((await self.client.get('/jobs/' + job['id'])).status_code, 404)
+        self.result = '请提供作答。'
         await self.submit()
         self.assertNotIn('FINEDU_GRADE', self.calls[-1][0]['content'])
         await self.login('student')
         self.assertEqual((await self.snapshot())['total'], 1)
-        self.assertNotIn(note.encode(), next(self.root.rglob('learning.sqlite3')).read_bytes())
+        self.assertNotIn(memory.encode(), next(self.root.rglob('learning.sqlite3')).read_bytes())
 
     async def test_ungraded_does_not_advance_count(self):
         self.finish_reason = 'length'

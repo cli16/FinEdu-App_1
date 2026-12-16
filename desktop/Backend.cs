@@ -25,8 +25,12 @@ internal record ModelInfo(string Id, string Name, string[] Levels, string? Defau
 }
 internal record JobInfo(string Id, string State, string Answer, string Error, string? Reasoning = null);
 internal record StudyRound(int Number, double Score, DateTimeOffset Time, string[] Topics, string[] Mistakes, string Feedback);
-internal record StudySnapshot(int Total, StudyRound[] Rounds, int ReportEnd, string Report, bool Generating, string Note);
-internal record StudyNote(string Note);
+internal record StudySnapshot(int Total, StudyRound[] Rounds, int ReportEnd, string Report, bool Generating);
+internal record MemoryEntry(string Id, string Kind, string KindLabel, string Content, string Subject,
+    string[] Tags, string Evidence, string Source, string CreatedAt, string UpdatedAt);
+internal record MemoryList(MemoryEntry[] Entries, int Total, Dictionary<string, int> ByKind,
+    Dictionary<string, string> ByKindLabels, Dictionary<string, int> BySubject);
+internal record MemoryDeleteResult(bool Ok, MemoryEntry? Removed, string Message);
 internal sealed record ChatTurn(
     [property: JsonPropertyName("role")] string Role,
     [property: JsonPropertyName("content")] string Content);
@@ -118,10 +122,10 @@ internal sealed class Backend : IDisposable
     public Task<JobInfo> Poll(string id, CancellationToken ct) => Send<JobInfo>(HttpMethod.Get, $"jobs/{id}", null, ct);
     public Task<StudySnapshot> Workspace(int end, CancellationToken ct) =>
         Send<StudySnapshot>(HttpMethod.Get, $"workspace?end={end}", null, ct);
-    public Task<StudyNote> SaveNote(string note, CancellationToken ct) =>
-        Send<StudyNote>(HttpMethod.Post, "workspace/note",
-            new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(new { note }))
-            { Headers = { ContentType = new("application/json") } }, ct);
+    public Task<MemoryList> Memories(CancellationToken ct) =>
+        Send<MemoryList>(HttpMethod.Get, "workspace/memories", null, ct);
+    public Task<MemoryDeleteResult> DeleteMemory(string id, CancellationToken ct) =>
+        Send<MemoryDeleteResult>(HttpMethod.Delete, $"workspace/memories/{Uri.EscapeDataString(id)}", null, ct);
     public Task<JobInfo> Cancel(string id, CancellationToken ct) => Send<JobInfo>(HttpMethod.Delete, $"jobs/{id}", null, ct);
     public Task<Status> Status(CancellationToken ct) => Send<Status>(HttpMethod.Get, "status", null, ct);
     public Task<AuthState> AuthState(CancellationToken ct) => Send<AuthState>(HttpMethod.Get, "auth/state", null, ct);

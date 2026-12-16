@@ -68,29 +68,36 @@
                 </DockPanel>
             </Border>
         </Grid>
-        <Border Grid.Row="3" Style="{DynamicResource Panel}" Padding="18,12">
-            <DockPanel>
-                <DockPanel DockPanel.Dock="Top" Margin="0,0,0,8">
+        <Border Grid.Row="3" Style="{DynamicResource Panel}" Padding="18,8,18,8">
+            <Grid>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                </Grid.RowDefinitions>
+                <DockPanel Grid.Row="0" Margin="0,0,0,6">
                     <TextBlock Text="学习记忆" Style="{StaticResource Heading}"/>
-                    <TextBlock x:Name="MemoryStatus" Style="{StaticResource Small}" VerticalAlignment="Center" Margin="10,0,0,0"/>
+                    <TextBlock x:Name="MemoryCount" Style="{StaticResource Small}" Foreground="{StaticResource Teal}" FontWeight="SemiBold"
+                               VerticalAlignment="Center" Margin="12,0,0,0"/>
+                    <TextBlock x:Name="MemoryStatus" Style="{StaticResource Small}" VerticalAlignment="Center" HorizontalAlignment="Right"
+                               TextAlignment="Right" TextWrapping="Wrap" MaxWidth="228" Margin="14,0,0,0"/>
                 </DockPanel>
-                <Button DockPanel.Dock="Right" x:Name="SaveMemory" Content="保存" Click="Save" Margin="10,0,0,0"/>
-                <Border Height="48" CornerRadius="8" BorderThickness="1" Background="White">
-                    <Border.Style>
-                        <Style TargetType="Border">
-                            <Setter Property="BorderBrush" Value="{StaticResource Line}"/>
-                            <Style.Triggers>
-                                <Trigger Property="IsKeyboardFocusWithin" Value="True">
-                                    <Setter Property="BorderBrush" Value="#55A99D"/>
-                                </Trigger>
-                            </Style.Triggers>
-                        </Style>
-                    </Border.Style>
-                    <TextBox x:Name="MemoryInput" AutomationProperties.Name="学习目标和偏好" MaxLength="500" Padding="8,5"
-                             TextWrapping="Wrap" AcceptsReturn="True" VerticalScrollBarVisibility="Auto"
-                             BorderThickness="0" Background="Transparent" TextChanged="NoteEdited"/>
+                <Border Grid.Row="1" Background="#EEF6F5" CornerRadius="8" Padding="10,4,10,4" Margin="0,0,0,6">
+                    <DockPanel>
+                        <Border DockPanel.Dock="Left" Background="#D8ECE8" CornerRadius="5" Padding="6,1,6,1" Margin="0,0,8,0" VerticalAlignment="Center">
+                            <TextBlock Text="AI 自动记录" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Teal}"/>
+                        </Border>
+                        <TextBlock x:Name="MemoryHint" AutomationProperties.AutomationId="MemoryHint"
+                                   Text="学习记忆由 AI 在答疑与练习中自动记录；可删除不想保留的条目，勿填写个人信息。"
+                                   Style="{StaticResource Small}" Foreground="#3F5B63" VerticalAlignment="Center"/>
+                    </DockPanel>
                 </Border>
-            </DockPanel>
+                <Grid Grid.Row="2">
+                    <ScrollViewer x:Name="MemoryScroll" MaxHeight="150" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                        <ItemsControl x:Name="MemoryList" AutomationProperties.Name="学习记忆列表"/>
+                    </ScrollViewer>
+                    <TextBlock x:Name="MemoryEmpty" Text="还没有学习记忆；在答疑或练习中，AI 会把值得记住的偏好、目标与薄弱点自动记在这里。"
+                               Foreground="{StaticResource Muted}" FontSize="12" TextWrapping="Wrap" Margin="2,3,2,2" Visibility="Collapsed"/>
+                </Grid>
+            </Grid>
         </Border>
     </Grid>
 </UserControl>

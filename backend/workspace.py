@@ -1,5 +1,6 @@
 """Student learning records. Only the backend opens this fixed, account-local database."""
 import json
+import logging
 import sqlite3
 from contextlib import closing, contextmanager
 from datetime import datetime
@@ -10,9 +11,13 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from .vault import dpapi
 
+logger = logging.getLogger(__name__)
+
 BATCH = 5
 PAGE = 10
 MARKER = 'FINEDU_GRADE:'
+LEGACY_NOTE_LIMIT = 1000
+LEGACY_NOTE_ID = 'mem_legacy0001'
 GRADE_NOTE = """
 这是学生作业点评。根据本次原题和实际作答公平评分，按百分制给分，正文说明得分依据和订正方法。
 正文后另起最后一行，严格输出 FINEDU_GRADE: 后接单行 JSON，不用代码围栏，例如：
@@ -64,7 +69,43 @@ class Workspace:
             db.execute('CREATE TABLE IF NOT EXISTS rounds (n INTEGER PRIMARY KEY, job TEXT UNIQUE, data BLOB)')
             db.execute('CREATE TABLE IF NOT EXISTS reports (n INTEGER PRIMARY KEY, data BLOB)')
             db.execute('CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, data BLOB)')
+            db.execute('CREATE TABLE IF NOT EXISTS memories (id TEXT PRIMARY KEY, data BLOB NOT NULL, '
+                       'updated_at TEXT NOT NULL, created_at TEXT NOT NULL, seq INTEGER NOT NULL)')
+            db.execute('CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
+            self._migrate_note(db)
+            # Snapshot starts its own read transaction; end the implicit migration transaction first.
+            db.commit()
             yield db
+
+    def _migrate_note(self, db):
+        """Move the old 500-character note into the shared memory table exactly once.
+
+        A failed migration never blocks opening the workspace; the old note stays in `notes`
+        and the attempt is retried on the next open because the marker is written last. A note
+        that cannot be read (damaged or undecryptable) also leaves the marker unwritten so the
+        next open retries instead of silently discarding the old content.
+        """
+        try:
+            if db.execute("SELECT 1 FROM meta WHERE key='memory_schema'").fetchone():
+                return
+            row = db.execute('SELECT data FROM notes WHERE id=1').fetchone()
+            text = ''
+            if row is not None:
+                try:
+                    value = self._read(row[0])
+                except STORAGE_ERRORS:
+                    logger.warning('Legacy learning memory could not be read; it will be retried on the next open.')
+                    return
+                text = value.strip() if isinstance(value, str) else ''
+            if text:
+                if len(text) > LEGACY_NOTE_LIMIT:
+                    text = text[:LEGACY_NOTE_LIMIT - 1].rstrip() + '…'
+                now = datetime.now().astimezone().isoformat(timespec='milliseconds')
+                self._insert_memory(db, dict(id=LEGACY_NOTE_ID, kind='note', content=text, subject='', tags=[],
+                                             evidence='', source='旧版学习记忆', createdAt=now, updatedAt=now))
+            db.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('memory_schema', '1')")
+        except STORAGE_ERRORS:
+            logger.warning('Learning memory migration failed; it will be retried on the next open.')
 
     def _seal(self, value):
         return dpapi(json.dumps(value, ensure_ascii=False).encode(), decrypt=False, entropy=self.entropy)
@@ -99,26 +140,46 @@ class Workspace:
         with self._open() as db:
             db.execute('INSERT INTO reports VALUES (?,?)', (end, self._seal(report.strip())))
 
-    def save_note(self, note: str):
+    def _insert_memory(self, db, entry: dict):
+        seq = db.execute('SELECT coalesce(max(seq),0)+1 FROM memories').fetchone()[0]
+        db.execute('INSERT OR IGNORE INTO memories(id, data, updated_at, created_at, seq) VALUES (?,?,?,?,?)',
+                   (entry['id'], self._seal(entry), entry['updatedAt'], entry['createdAt'], seq))
+
+    def load_memories(self) -> list[dict]:
+        if not self.path.exists():
+            return []
         with self._open() as db:
-            db.execute('INSERT OR REPLACE INTO notes VALUES (1,?)', (self._seal(note.strip()),))
+            rows = db.execute('SELECT data FROM memories ORDER BY updated_at DESC, seq DESC').fetchall()
+        return [self._read(row[0]) for row in rows]
+
+    def insert_memory(self, entry: dict):
+        with self._open() as db:
+            self._insert_memory(db, entry)
+
+    def update_memory(self, entry: dict):
+        with self._open() as db:
+            seq = db.execute('SELECT coalesce(max(seq),0)+1 FROM memories').fetchone()[0]
+            cur = db.execute('UPDATE memories SET data=?, updated_at=?, created_at=?, seq=? WHERE id=?',
+                             (self._seal(entry), entry['updatedAt'], entry['createdAt'], seq, entry['id']))
+            if not cur.rowcount:
+                raise ValueError('Missing memory')
+
+    def delete_memory(self, memory_id: str) -> dict | None:
+        if not self.path.exists():
+            return None
+        with self._open() as db:
+            row = db.execute('SELECT data FROM memories WHERE id=?', (memory_id,)).fetchone()
+            if row is None:
+                return None
+            db.execute('DELETE FROM memories WHERE id=?', (memory_id,))
+            return self._read(row[0])
 
     def snapshot(self, end: int = 0):
         if not self.path.exists():
-            return dict(total=0, rounds=[], report='', reportEnd=0, note='')
+            return dict(total=0, rounds=[], report='', reportEnd=0)
         with self._open() as db:
             db.execute('BEGIN')
             total = db.execute('SELECT coalesce(max(n),0) FROM rounds').fetchone()[0]
             latest = db.execute('SELECT n,data FROM reports ORDER BY n DESC LIMIT 1').fetchone()
-            note = db.execute('SELECT data FROM notes WHERE id=1').fetchone()
             return dict(total=total, rounds=self._rounds(db, end or total, PAGE),
-                        report=self._read(latest[1]) if latest else '', reportEnd=latest[0] if latest else 0,
-                        note=self._read(note[0]) if note else '')
-
-    def memory(self) -> str:
-        data = self.snapshot()
-        recent = [r['topics'][:5] for r in data['rounds'][-5:] if r['mistakes']]
-        if not (recent or data['note'] or data['report']):
-            return ''
-        return json.dumps(dict(学习目标=data['note'], 最近评价=data['report'][:800],
-                               有错题轮次的知识点=recent), ensure_ascii=False)
+                        report=self._read(latest[1]) if latest else '', reportEnd=latest[0] if latest else 0)

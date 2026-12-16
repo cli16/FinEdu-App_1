@@ -1,6 +1,6 @@
 ﻿# Run in Windows PowerShell after a Release build, with other FinEdu instances closed.
 using namespace System.Windows.Automation
-param([switch]$UpdatePreviews, [switch]$StudyPreview)
+param([switch]$UpdatePreviews, [switch]$StudyPreview, [string]$EvidenceDir)
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
@@ -8,6 +8,10 @@ $repo = Split-Path $PSScriptRoot
 $exe = Join-Path $repo 'desktop\bin\Release\net8.0-windows\FinEduApp.exe'
 if (Get-Process FinEduApp -ErrorAction SilentlyContinue) { throw 'Close FinEdu before testing.' }
 $data = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ("FinEdu-login-" + [guid]::NewGuid()))
+if ($EvidenceDir) {
+    $EvidenceDir = [IO.Path]::GetFullPath($EvidenceDir)
+    $null = New-Item -ItemType Directory -Force -Path $EvidenceDir
+}
 
 function Start-TestApp {
     $info = [Diagnostics.ProcessStartInfo]::new($exe)
@@ -96,8 +100,7 @@ function Assert-Exit {
     }
 }
 
-function Save-Preview($name) {
-    if (!$UpdatePreviews -and !($StudyPreview -and $name -like '*workspace*.png')) { return }
+function Save-Shot($path) {
     if (!('FinEduPreview' -as [type])) {
         Add-Type -AssemblyName System.Drawing
         Add-Type -TypeDefinition @'
@@ -121,8 +124,92 @@ public class FinEduPreview {
         $graphics.ReleaseHdc($dc)
         $graphics.Dispose()
     }
-    try { $image.Save((Join-Path $repo $name), [Drawing.Imaging.ImageFormat]::Png) }
+    try { $image.Save($path, [Drawing.Imaging.ImageFormat]::Png) }
     finally { $image.Dispose() }
+}
+
+function Save-Preview($name) {
+    if (!$UpdatePreviews -and !($StudyPreview -and $name -match 'FinEdu-(student|workspace)\.png$')) { return }
+    Save-Shot (Join-Path $repo $name)
+}
+
+function Save-Evidence($name) {
+    if (!$EvidenceDir) { return }
+    Start-Sleep -Milliseconds 150
+    Save-Shot (Join-Path $EvidenceDir $name)
+}
+
+function Is-Shown($id) {
+    $control = Find-Control $id
+    if (!$control) { return $false }
+    $rect = $control.Current.BoundingRectangle
+    return ($rect.Width -gt 0 -and $rect.Height -gt 0 -and !$control.Current.IsOffscreen)
+}
+
+function Find-VisibleText($name) {
+    $condition = [AndCondition]::new(
+        [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::Text),
+        [PropertyCondition]::new([AutomationElement]::NameProperty, $name))
+    foreach ($element in $root.FindAll([TreeScope]::Descendants, $condition)) {
+        $rect = $element.Current.BoundingRectangle
+        if ($rect.Width -gt 0 -and $rect.Height -gt 0 -and !$element.Current.IsOffscreen) { return $element }
+    }
+}
+
+function Find-VisibleByName($name) {
+    $condition = [PropertyCondition]::new([AutomationElement]::NameProperty, $name)
+    foreach ($element in $root.FindAll([TreeScope]::Descendants, $condition)) {
+        $rect = $element.Current.BoundingRectangle
+        if ($rect.Width -gt 0 -and $rect.Height -gt 0 -and !$element.Current.IsOffscreen) { return $element }
+    }
+}
+
+function Assert-VisibleTextLike($pattern, $message) {
+    $condition = [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::Text)
+    $deadline = [DateTime]::UtcNow.AddSeconds(10)
+    do {
+        $found = $false
+        foreach ($element in $root.FindAll([TreeScope]::Descendants, $condition)) {
+            $rect = $element.Current.BoundingRectangle
+            if ($rect.Width -gt 0 -and !$element.Current.IsOffscreen -and $element.Current.Name -like $pattern) { $found = $true; break }
+        }
+        if ($found) { return }
+        Start-Sleep -Milliseconds 100
+    } while ([DateTime]::UtcNow -lt $deadline)
+    throw $message
+}
+
+function Get-ComboSelection($id) {
+    $combo = Find-Control $id
+    $selected = $combo.GetCurrentPattern([SelectionPattern]::Pattern).Current.GetSelection()
+    if ($selected.Count -ne 1) { return $null }
+    return $selected[0].Current.Name
+}
+
+function Select-Combo($id, $itemName) {
+    $combo = Find-Control $id
+    $expand = $combo.GetCurrentPattern([ExpandCollapsePattern]::Pattern)
+    $expand.Expand()
+    $itemCondition = [AndCondition]::new(
+        [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::ListItem),
+        [PropertyCondition]::new([AutomationElement]::NameProperty, $itemName))
+    $item = $null
+    $deadline = [DateTime]::UtcNow.AddSeconds(6)
+    while (!$item -and [DateTime]::UtcNow -lt $deadline) {
+        $item = $combo.FindFirst([TreeScope]::Descendants, $itemCondition)
+        if (!$item) {
+            foreach ($window in [AutomationElement]::RootElement.FindAll([TreeScope]::Children,
+                [PropertyCondition]::new([AutomationElement]::ProcessIdProperty, $app.Id))) {
+                $candidate = $window.FindFirst([TreeScope]::Descendants, $itemCondition)
+                if ($candidate) { $item = $candidate; break }
+            }
+        }
+        if (!$item) { Start-Sleep -Milliseconds 100 }
+    }
+    if (!$item) { throw "Missing combo item: $itemName" }
+    try { $item.GetCurrentPattern([SelectionItemPattern]::Pattern).Select() }
+    finally { try { if ($expand.Current.ExpandCollapseState -eq [ExpandCollapseState]::Expanded) { $expand.Collapse() } } catch { } }
+    $null = Wait-For { (Get-ComboSelection $id) -eq $itemName } "combo selection: $itemName"
 }
 
 try {
@@ -200,9 +287,23 @@ try {
     Save-Preview 'FinEdu-student.png'
     Click StudyButton
     $null = Wait-For { (Find-Control StudyCount).Current.Name -eq '共 0 次成绩' } 'empty student workspace'
-    (Find-Control MemoryInput).GetCurrentPattern([ValuePattern]::Pattern).SetValue('先给提示，再讲完整步骤。')
-    Click SaveMemory
-    $null = Wait-For { (Find-Control MemoryStatus).Current.Name -like '已保存*' } 'saved study memory'
+    $null = Wait-For {
+        (Find-Control MemoryCount).Current.Name -eq '共 0 条 · 偏好 0 · 薄弱点 0 · 目标 0 · 笔记 0' -and
+        (Find-Control MemoryStatus).Current.Name -eq '尚未记录' -and
+        (Is-Shown MemoryEmpty) -and (Is-Shown MemoryHint)
+    } 'empty study memory list'
+    if ((Find-Control MemoryList).Current.Name -ne '学习记忆列表') { throw 'Memory list is not reachable.' }
+    if ((Find-Control MemoryHint).Current.Name -ne '学习记忆由 AI 在答疑与练习中自动记录；可删除不想保留的条目，勿填写个人信息。') {
+        throw 'Unexpected memory hint text.'
+    }
+    if ((Find-Control MemoryEmpty).Current.Name -ne '还没有学习记忆；在答疑或练习中，AI 会把值得记住的偏好、目标与薄弱点自动记在这里。') {
+        throw 'Unexpected empty memory text.'
+    }
+    # Memory is decided and recorded by the model: the workspace must not offer any manual add controls.
+    foreach ($id in 'MemoryInput','MemorySubject','MemoryKind','SaveMemory','SubjectHint','InputHint') {
+        if (Find-Control $id) { throw "Manual memory control still present: $id" }
+    }
+    Save-Evidence '01-memory-empty.png'
     Click BackToTasks
     $studentModes[1].GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
     $null = Wait-For { (Find-Control Question).Current.Name -eq '想练习哪些知识点？' } 'student quiz mode'
@@ -232,13 +333,83 @@ try {
     $null = Wait-For { (Find-Control StudyPreview).Current.Name -like '*分配律*' } 'persistent report preview'
     Click StudyButton
     $null = Wait-For { (Find-Control RoundTitle).Current.Name -eq '第 8 次  ·  92 分' } 'latest score'
-    if ((Find-Control MemoryInput).GetCurrentPattern([ValuePattern]::Pattern).Current.Value -ne '先给提示，再讲完整步骤。') {
-        throw 'Study memory lost on restart.'
+    $null = Wait-For {
+        (Find-Control MemoryCount).Current.Name -eq '共 2 条 · 偏好 1 · 薄弱点 1 · 目标 0 · 笔记 0' -and
+        (Find-Control MemoryStatus).Current.Name -eq '已自动记录' -and
+        (Is-Shown MemoryHint) -and
+        (Find-VisibleText '在「分配律」相关题目上存在薄弱点，需要针对练习。') -and
+        (Find-VisibleText '先给提示，再给完整步骤。')
+    } 'persistent study memories'
+    if (Is-Shown MemoryEmpty) { throw 'Empty memory hint visible with saved memories.' }
+    if ((Find-Control MemoryHint).Current.Name -ne '学习记忆由 AI 在答疑与练习中自动记录；可删除不想保留的条目，勿填写个人信息。') {
+        throw 'Unexpected memory hint text.'
     }
+    foreach ($id in 'MemoryInput','MemorySubject','MemoryKind','SaveMemory','SubjectHint','InputHint') {
+        if (Find-Control $id) { throw "Manual memory control still present: $id" }
+    }
+    if (!(Find-VisibleText '薄弱点') -or !(Find-VisibleText '分配律') -or !(Find-VisibleText '#错题')) {
+        throw 'Weakness badge, subject or tags missing.'
+    }
+    if (!(Find-VisibleText '偏好') -or !(Find-VisibleText '学习方法') -or !(Find-VisibleText '#习惯')) {
+        throw 'Preference badge, subject or tags missing.'
+    }
+    Assert-VisibleTextLike '依据：作业点评第 4 轮（70 分）*漏乘*' 'Weakness evidence not visible.'
+    Assert-VisibleTextLike '依据：用户原话*' 'Model-memory evidence not visible.'
+    Assert-VisibleTextLike '*模型记忆*' 'Model-memory source not visible.'
+    Assert-VisibleTextLike '*作业点评*' 'Review source not visible.'
+    if (!(Find-Control 'MemoryDelete_mem_fixture01')) { throw 'Missing delete button for fixture memory.' }
+    if (!(Find-VisibleByName '删除记忆：在「分配律」相关题目上存在薄弱点…')) { throw 'Unexpected fixture delete button name.' }
+    if (!(Find-Control 'MemoryDelete_mem_fixture02')) { throw 'Missing delete button for preference memory.' }
+    if (!(Find-VisibleByName '删除记忆：先给提示，再给完整步骤。')) { throw 'Unexpected preference delete button name.' }
     Click Grade_4
     $null = Wait-For { (Find-Control RoundMistakes).Current.Name -like '*漏乘*' } 'per-round mistake'
     if ((Find-Control ReportTitle).Current.Name -notlike '*1–5*') { throw 'Unexpected AI report range.' }
     Save-Preview 'FinEdu-workspace.png'
+    Save-Evidence '02-memory-restarted.png'
+    Click 'MemoryDelete_mem_fixture01'
+    $null = Wait-For {
+        (Find-Control MemoryStatus).Current.Name -eq '已删除'
+    } 'deleted study memory'
+    $null = Wait-For {
+        (Find-Control MemoryCount).Current.Name -eq '共 1 条 · 偏好 1 · 薄弱点 0 · 目标 0 · 笔记 0' -and
+        !(Find-Control 'MemoryDelete_mem_fixture01') -and
+        !(Find-VisibleText '在「分配律」相关题目上存在薄弱点，需要针对练习。') -and
+        (Find-VisibleText '先给提示，再给完整步骤。') -and
+        (Is-Shown MemoryHint)
+    } 'memory list after delete'
+    if ((Find-Control MemoryCount).Current.Name -notlike '共 1 条 · 偏好 1 · 薄弱点 0 · 目标 0 · 笔记 0') { throw 'Unexpected memory count after delete.' }
+    if ((Find-VisibleText '薄弱点') -or (Find-VisibleText '分配律') -or (Find-VisibleText '#错题')) { throw 'Deleted weakness details still visible.' }
+    if (Is-Shown MemoryEmpty) { throw 'Empty hint visible with one memory left.' }
+    if (!(Find-Control 'MemoryDelete_mem_fixture02')) { throw 'Preference delete button disappeared after delete.' }
+    Save-Evidence '03-memory-deleted.png'
+    $null = $app.CloseMainWindow()
+    Assert-Exit
+
+    # Relaunch after the delete: the remaining model-written memory must still be there.
+    $app = Start-TestApp
+    $root = Wait-For { $w = Get-Root; if ($w.Current.Name -eq 'FinEdu 账户登录') { $w } } 'third launch'
+    $null = Wait-For { (Find-Control LoginButton).Current.IsEnabled } 'student backend after delete'
+    Sign-In student student
+    $root = Wait-For { $w = Get-Root; if ($w.Current.Name -and $w.Current.Name -ne 'FinEdu 账户登录') { $w } } 'student main after delete'
+    $null = Wait-For { (Find-Control StudyPreview).Current.Name -like '*分配律*' } 'persistent report preview after delete'
+    Click StudyButton
+    $null = Wait-For {
+        (Find-Control RoundTitle).Current.Name -eq '第 8 次  ·  92 分' -and
+        (Find-Control StudyCount).Current.Name -eq '共 8 次成绩'
+    } 'latest score after delete'
+    $null = Wait-For {
+        (Find-Control MemoryCount).Current.Name -eq '共 1 条 · 偏好 1 · 薄弱点 0 · 目标 0 · 笔记 0' -and
+        (Find-VisibleText '先给提示，再给完整步骤。') -and
+        !(Find-Control 'MemoryDelete_mem_fixture01') -and
+        (Is-Shown MemoryHint)
+    } 'deleted memory stays deleted after restart'
+    if (Is-Shown MemoryEmpty) { throw 'Empty hint visible after restart with one memory.' }
+    if ((Find-VisibleText '在「分配律」相关题目上存在薄弱点，需要针对练习。') -or (Find-VisibleText '分配律') -or (Find-VisibleText '薄弱点') -or (Find-VisibleText '#错题')) {
+        throw 'Deleted weakness came back after restart.'
+    }
+    if ((Find-Control MemoryStatus).Current.Name -ne '已自动记录') { throw 'Unexpected memory status after restart.' }
+    if (!(Find-Control 'MemoryDelete_mem_fixture02')) { throw 'Preference delete button missing after restart.' }
+    Save-Evidence '04-memory-persisted.png'
     $null = $app.CloseMainWindow()
     Assert-Exit
 

@@ -7,6 +7,8 @@ from uuid import uuid4
 
 import httpx
 
+from .memory import (MEMORY_POLICY, MemoryFailure, build_memory_prompt, record_model_memories,
+                     record_weaknesses, strip_memory_markers)
 from .workspace import BATCH, GRADE_NOTE, REPORT_ROLE, STORAGE_ERRORS, Workspace, split_grade
 
 ROLES = {
@@ -97,7 +99,8 @@ async def list_models(client: httpx.AsyncClient, key: bytes) -> dict[str, Model]
 
 
 async def generate(client: httpx.AsyncClient, key: bytes, mode: str, prompt: str, options: Generation,
-                   history: Sequence[Mapping[str, str]] = (), *, grading=False, memory='') -> tuple[str, str]:
+                   history: Sequence[Mapping[str, str]] = (), *, grading=False, memory='',
+                   memory_capture=False) -> tuple[str, str]:
     thinking = options.effort != 'none'
     system = (REPORT_ROLE if mode == 'progress' else ROLES[mode]) + SYSTEM_SUFFIX
     if grading:
@@ -107,6 +110,8 @@ async def generate(client: httpx.AsyncClient, key: bytes, mode: str, prompt: str
         prompt = f'学习记忆：{memory}\n当前问题：{prompt}'
     if mode == 'tutor':
         system += MULTI_TURN_NOTE
+    if memory_capture:
+        system += MEMORY_POLICY
     messages = [{'role': 'system', 'content': system}]
     messages.extend({'role': item['role'], 'content': item['content']} for item in history)
     messages.append({'role': 'user', 'content': prompt})
@@ -198,13 +203,18 @@ class Scheduler:
                 memory = ''
                 if workspace and mode in ('tutor', 'quiz'):
                     try:
-                        memory = await asyncio.to_thread(workspace.memory)
-                    except STORAGE_ERRORS:
+                        memory = await asyncio.to_thread(build_memory_prompt, workspace)
+                    except STORAGE_ERRORS + (MemoryFailure,):
                         pass  # Unavailable local memory must not block normal questions.
                 async with asyncio.timeout(self.timeout):
                     answer, reasoning = await generate(self.client, key, mode, prompt, options, history,
-                                                       grading=bool(workspace and mode == 'review'), memory=memory)
+                                                       grading=bool(workspace and mode == 'review'),
+                                                       memory=memory,
+                                                       memory_capture=bool(workspace and mode in ('tutor', 'quiz')))
+                # Hidden memory lines are removed from every answer; only tutor/quiz record them.
+                answer, model_memories = strip_memory_markers(answer)
                 end = None
+                grade = None
                 if workspace and mode == 'review':
                     answer, grade = split_grade(answer, key.decode('ascii'))
                     if grade is None:
@@ -218,19 +228,39 @@ class Scheduler:
                             answer += '\n\n成绩保存失败，请检查本地工作区。'
                         finally:
                             job.saving = False
-                job.answer, job.reasoning, job.state = answer, reasoning, 'completed'
-                if workspace and end and end % BATCH == 0:
-                    # The grade is already visible. Reuse this slot for exactly one independent report.
-                    workspace.generating.add(end)
+                # Automatic memory writes finish before the job turns completed, so a refresh
+                # triggered by completion sees the new entries. They are best-effort: a failure
+                # never changes the answer, the saved grade or the report.
+                if workspace and mode in ('tutor', 'quiz') and model_memories:
                     try:
-                        batch = await asyncio.to_thread(workspace.batch_prompt, end)
-                        async with asyncio.timeout(self.timeout):
-                            report, _ = await generate(self.client, key, 'progress', batch, options)
-                        await asyncio.to_thread(workspace.publish, end, report)
-                    except (Exception, asyncio.CancelledError):
-                        # Persisted grades and the last successful report survive outages and shutdown.
+                        await asyncio.to_thread(record_model_memories, workspace, model_memories)
+                    except Exception:
                         pass
-                    finally:
+                if workspace and end and grade is not None and grade.mistakes:
+                    try:
+                        # Per-topic weaknesses are best-effort: a failure never touches the saved grade.
+                        await asyncio.to_thread(record_weaknesses, workspace, end, grade)
+                    except Exception:
+                        pass
+                job.answer, job.reasoning, job.state = answer, reasoning, 'completed'
+                report_due = bool(workspace and end and end % BATCH == 0)
+                if report_due:
+                    # Mark the report pending before any await so a snapshot cannot miss it.
+                    workspace.generating.add(end)
+                try:
+                    if report_due:
+                        # The grade is already visible. Reuse this slot for exactly one independent report.
+                        try:
+                            batch = await asyncio.to_thread(workspace.batch_prompt, end)
+                            async with asyncio.timeout(self.timeout):
+                                report, _ = await generate(self.client, key, 'progress', batch, options)
+                            report, _ = strip_memory_markers(report)
+                            await asyncio.to_thread(workspace.publish, end, report)
+                        except (Exception, asyncio.CancelledError):
+                            # Persisted grades and the last successful report survive outages and shutdown.
+                            pass
+                finally:
+                    if report_due:
                         workspace.generating.discard(end)
         except asyncio.CancelledError:
             job.state = 'cancelled'

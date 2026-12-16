@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field, field_validator
 from .accounts import (AccountStore, Auth, InvalidPassword, Locked, Unavailable,
                        derive_secret_entropy, parse_password)
 from .agent import AgentError, Generation, Model, Scheduler, list_models
+from .memory import KIND_LABELS, KINDS, MemoryClient, MemoryFailure, MemoryMCPServer, StorageFailure
 from .vault import Vault, dpapi, valid_key
 from .workspace import STORAGE_ERRORS, Workspace
 
@@ -28,10 +29,6 @@ ACCOUNT_UNAVAILABLE = '账户数据不可用，请检查本地账户文件。'
 class HistoryMessage(BaseModel):
     role: Literal['user', 'assistant']
     content: str = Field(min_length=1, max_length=8000)
-
-
-class StudyNote(BaseModel):
-    note: str = Field(max_length=500)
 
 
 class Submission(BaseModel):
@@ -258,15 +255,41 @@ def create_app(token: str, vault: Vault, transport=None,
             raise HTTPException(503, '无法读取学习工作区，请检查本地数据。') from None
         return dict(**data, generating=pending or bool(store.generating))
 
-    @api.post('/workspace/note')
-    async def save_note(request: Request, data: StudyNote):
+    def memory_client(store: Workspace) -> MemoryClient:
+        # The learning memory runs as an in-process MCP server over the same DPAPI-protected store.
+        return MemoryClient(MemoryMCPServer(store))
+
+    @api.get('/workspace/memories')
+    async def list_memories(request: Request):
         store = student_workspace(request)
-        note = data.note.replace(key.decode('ascii'), '[已隐藏]') if key else data.note
         try:
-            await asyncio.to_thread(store.save_note, note)
-        except STORAGE_ERRORS:
-            raise HTTPException(503, '学习记忆保存失败，请检查本地数据。') from None
-        return {'note': note.strip()}
+            data = await asyncio.to_thread(memory_client(store).recall, '', limit=200)
+        except StorageFailure:
+            raise HTTPException(503, '无法读取学习记忆，请检查本地数据。') from None
+        except MemoryFailure as exc:
+            raise HTTPException(503, str(exc)) from None
+        entries = data['entries']
+        by_kind = {kind: 0 for kind in KINDS}
+        by_subject: dict[str, int] = {}
+        for entry in entries:
+            by_kind[entry['kind']] = by_kind.get(entry['kind'], 0) + 1
+            if entry['subject']:
+                by_subject[entry['subject']] = by_subject.get(entry['subject'], 0) + 1
+        return dict(entries=entries, total=len(entries), byKind=by_kind, byKindLabels=KIND_LABELS,
+                    bySubject=dict(sorted(by_subject.items(), key=lambda item: (-item[1], item[0]))))
+
+    @api.delete('/workspace/memories/{memory_id}')
+    async def remove_memory(request: Request, memory_id: str):
+        store = student_workspace(request)
+        try:
+            return await asyncio.to_thread(memory_client(store).forget, memory_id)
+        except StorageFailure:
+            raise HTTPException(503, '学习记忆删除失败，请检查本地数据。') from None
+        except MemoryFailure as exc:
+            message = str(exc)
+            if message == '未找到这条记忆，可能已删除。':
+                raise HTTPException(404, message) from None
+            raise HTTPException(422, message) from None
 
     @api.post('/jobs', status_code=202)
     async def submit(request: Request, data: Submission):

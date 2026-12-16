@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -8,12 +9,28 @@ namespace FinEduApp;
 
 public partial class StudentWorkspace : UserControl
 {
-    private const string NoteHint = "目标和偏好会随答疑、练习发送给 AI，勿填个人信息。";
+    private const string MemoryEmptyHint = "尚未记录";
+    private const string MemoryLoadedHint = "已自动记录";
+    private const string MemoryDeletedHint = "已删除";
+    private const string MemoryLoadError = "未能加载学习记忆，请检查本地数据。";
+    private const string MemoryDeleteError = "未能删除，请检查本地数据后重试。";
+    private const string MemoryZeroCount = "共 0 条 · 偏好 0 · 薄弱点 0 · 目标 0 · 笔记 0";
+
+    private static readonly (string Key, string Label, SolidColorBrush Background, SolidColorBrush Foreground)[] KindStyles =
+    [
+        ("preference", "偏好", Tint(0xE2, 0xF2, 0xEE), Tint(0x00, 0x6C, 0x63)),
+        ("weakness", "薄弱点", Tint(0xFA, 0xE9, 0xE3), Tint(0x9C, 0x3A, 0x27)),
+        ("goal", "目标", Tint(0xE7, 0xEF, 0xFA), Tint(0x24, 0x55, 0x8C)),
+        ("note", "笔记", Tint(0xEE, 0xF1, 0xF2), Tint(0x4E, 0x64, 0x6D)),
+    ];
+    private static readonly SolidColorBrush MemoryCardBrush = Tint(0xF8, 0xFB, 0xFC);
+
     private Backend? service;
     private CancellationToken token;
-    private int session, request, pageEnd, selected;
+    private int session, request, pageEnd, selected, memoryRequest;
     private StudyRound[] rounds = [];
-    private bool editing;
+    private MemoryEntry[] memories = [];
+    private bool busy;
     internal event Action<string>? PreviewChanged;
     internal event Action? Back;
 
@@ -23,19 +40,23 @@ public partial class StudentWorkspace : UserControl
     {
         session++;
         request++;
+        memoryRequest++;
         service = backend;
         token = ct;
         pageEnd = selected = 0;
         rounds = [];
+        memories = [];
+        busy = false;
         StudyCount.Text = TrendLabel.Text = ReportBody.Text = RoundTime.Text = RoundFeedback.Text = "";
         RoundTitle.Text = "本轮详情";
         ReportTitle.Text = "AI 阶段评价";
         RoundTopics.Text = RoundMistakes.Text = "暂无记录";
         ReportState.Text = "";
-        MemoryInput.Clear();
-        MemoryStatus.Text = NoteHint;
-        editing = false;
-        SaveMemory.IsEnabled = MemoryInput.IsEnabled = Older.IsEnabled = Newer.IsEnabled = false;
+        MemoryList.Items.Clear();
+        MemoryCount.Text = MemoryZeroCount;
+        MemoryEmpty.Visibility = Visibility.Collapsed;
+        SetMemoryStatus(MemoryEmptyHint);
+        Older.IsEnabled = Newer.IsEnabled = false;
         FeedbackPanel.Visibility = Visibility.Collapsed;
         EmptyTrend.Visibility = Visibility.Visible;
         Trend.Children.Clear();
@@ -48,6 +69,7 @@ public partial class StudentWorkspace : UserControl
         if (service is not { } api) return;
         var id = ++request;
         var ct = token;
+        _ = LoadMemoriesAsync();
         try
         {
             do
@@ -67,13 +89,6 @@ public partial class StudentWorkspace : UserControl
                 if (rounds.Length > 0)
                     TrendLabel.Text = $"均分 {rounds.Average(r => r.Score):0.#}   ·   点击分数查看该轮";
 
-                if (!editing && !MemoryInput.IsEnabled)
-                {
-                    MemoryInput.Text = data.Note;
-                    editing = false;
-                    MemoryInput.IsEnabled = SaveMemory.IsEnabled = true;
-                    MemoryStatus.Text = NoteHint;
-                }
                 var remaining = 5 - data.Total % 5;
                 ReportState.Text = data.Generating ? "新评价生成中…" :
                     (data.Total / 5 * 5 > data.ReportEnd ? "上次未生成新评价。 " : "") + $"再记录 {remaining} 次生成下一份评价";
@@ -157,33 +172,204 @@ public partial class StudentWorkspace : UserControl
         }
     }
 
-    private void NoteEdited(object sender, TextChangedEventArgs e)
+    private static SolidColorBrush Tint(byte r, byte g, byte b)
     {
-        editing = true;
-        MemoryStatus.Text = "尚未保存 · " + NoteHint;
+        var brush = new SolidColorBrush(Color.FromRgb(r, g, b));
+        brush.Freeze();
+        return brush;
     }
 
-    private async void Save(object sender, RoutedEventArgs e)
+    private async Task LoadMemoriesAsync()
     {
         if (service is not { } api) return;
         var version = session;
-        SaveMemory.IsEnabled = MemoryInput.IsEnabled = false;
-        editing = true;
+        var id = ++memoryRequest;
+        var ct = token;
         try
         {
-            var saved = await api.SaveNote(MemoryInput.Text, token);
-            if (session != version) return;
-            MemoryInput.Text = saved.Note;
-            editing = false;
-            MemoryStatus.Text = "已保存 · " + NoteHint;
+            var data = await api.Memories(ct);
+            if (version != session || id != memoryRequest || ct.IsCancellationRequested) return;
+            ApplyMemories(data);
+            SetMemoryStatus(memories.Length == 0 ? MemoryEmptyHint : MemoryLoadedHint);
         }
-        catch (Exception)
+        catch (Exception) when (version == session && id == memoryRequest && !ct.IsCancellationRequested)
         {
-            if (version == session) MemoryStatus.Text = "未能保存，请重试。";
+            ShowMemoryLoadFailure();
         }
+        catch (Exception) { }
+    }
+
+    /// <summary>Re-reads the memory list after a delete. Keeps the current status text when it succeeds.</summary>
+    private async Task ReloadMemoriesAsync(int version)
+    {
+        if (service is not { } api) return;
+        var id = ++memoryRequest;
+        var ct = token;
+        try
+        {
+            var data = await api.Memories(ct);
+            if (version != session || id != memoryRequest || ct.IsCancellationRequested) return;
+            ApplyMemories(data);
+        }
+        catch (Exception) when (version == session && id == memoryRequest && !ct.IsCancellationRequested)
+        {
+            ShowMemoryLoadFailure();
+        }
+        catch (Exception) { }
+    }
+
+    private void ShowMemoryLoadFailure()
+    {
+        memories = [];
+        MemoryList.Items.Clear();
+        MemoryCount.Text = "";
+        MemoryEmpty.Visibility = Visibility.Collapsed;
+        SetMemoryStatus(MemoryLoadError);
+    }
+
+    /// <summary>Sets the short status line; the full automatic-recording hint lives in MemoryHint.</summary>
+    private void SetMemoryStatus(string text)
+    {
+        MemoryStatus.Text = text;
+    }
+
+    private void ApplyMemories(MemoryList data)
+    {
+        memories = data.Entries ?? [];
+        var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        if (data.ByKind != null)
+            foreach (var pair in data.ByKind) counts[pair.Key] = pair.Value;
+        int Count(string key) => counts.TryGetValue(key, out var value) ? value : 0;
+        var total = data.Total > 0 ? data.Total : memories.Length;
+        MemoryCount.Text = $"共 {total} 条 · 偏好 {Count("preference")} · 薄弱点 {Count("weakness")} · 目标 {Count("goal")} · 笔记 {Count("note")}";
+        RenderMemories();
+        MemoryEmpty.Visibility = memories.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private static string DeleteName(string content)
+    {
+        var flat = string.Join(" ", (content ?? "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        if (flat.Length == 0) return "删除记忆";
+        return "删除记忆：" + (flat.Length <= 16 ? flat : flat[..16] + "…");
+    }
+
+    private static (string Key, string Label, SolidColorBrush Background, SolidColorBrush Foreground) KindStyle(string? kind)
+    {
+        foreach (var style in KindStyles)
+            if (string.Equals(style.Key, kind, StringComparison.OrdinalIgnoreCase)) return style;
+        return KindStyles[3];
+    }
+
+    private static string MemoryMeta(MemoryEntry memory)
+    {
+        var parts = new List<string>();
+        if (!string.IsNullOrWhiteSpace(memory.Source)) parts.Add(memory.Source.Trim());
+        if (DateTimeOffset.TryParse(memory.UpdatedAt, CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out var when))
+            parts.Add(when.ToLocalTime().ToString("MM-dd HH:mm"));
+        return string.Join(" · ", parts);
+    }
+
+    private void RenderMemories()
+    {
+        MemoryList.Items.Clear();
+        var ink = (Brush)FindResource("Ink");
+        var muted = (Brush)FindResource("Muted");
+        var line = (Brush)FindResource("Line");
+        var teal = (Brush)FindResource("Teal");
+        foreach (var memory in memories)
+        {
+            var style = KindStyle(memory.Kind);
+            var label = string.IsNullOrWhiteSpace(memory.KindLabel) ? style.Label : memory.KindLabel.Trim();
+            var header = new WrapPanel { Orientation = Orientation.Horizontal };
+            header.Children.Add(new Border
+            {
+                CornerRadius = new CornerRadius(6), Padding = new Thickness(7, 1, 7, 2),
+                Background = style.Background, VerticalAlignment = VerticalAlignment.Center,
+                Child = new TextBlock { Text = label, FontSize = 11, FontWeight = FontWeights.SemiBold, Foreground = style.Foreground },
+            });
+            if (!string.IsNullOrWhiteSpace(memory.Subject))
+                header.Children.Add(new TextBlock
+                {
+                    Text = memory.Subject.Trim(), FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = teal,
+                    Margin = new Thickness(8, 2, 0, 0), VerticalAlignment = VerticalAlignment.Center,
+                });
+            if (memory.Tags is { Length: > 0 })
+            {
+                var tags = string.Join("  ", memory.Tags.Where(t => !string.IsNullOrWhiteSpace(t)).Select(t => "#" + t.Trim()));
+                if (tags.Length > 0)
+                    header.Children.Add(new TextBlock
+                    {
+                        Text = tags, FontSize = 11, Foreground = muted, Margin = new Thickness(8, 2, 0, 0),
+                        VerticalAlignment = VerticalAlignment.Center,
+                    });
+            }
+            var meta = MemoryMeta(memory);
+            if (meta.Length > 0)
+                header.Children.Add(new TextBlock
+                {
+                    Text = meta, FontSize = 11, Foreground = muted, Margin = new Thickness(10, 2, 0, 0),
+                    VerticalAlignment = VerticalAlignment.Center,
+                });
+
+            var body = new StackPanel();
+            body.Children.Add(header);
+            body.Children.Add(new TextBlock
+            {
+                Text = memory.Content, FontSize = 13, TextWrapping = TextWrapping.Wrap, LineHeight = 19, Foreground = ink,
+                Margin = new Thickness(0, 4, 0, 0),
+            });
+            if (!string.IsNullOrWhiteSpace(memory.Evidence))
+                body.Children.Add(new TextBlock
+                {
+                    Text = "依据：" + memory.Evidence.Trim(), FontSize = 11, TextWrapping = TextWrapping.Wrap, LineHeight = 16,
+                    Foreground = muted, Margin = new Thickness(0, 2, 0, 0),
+                });
+
+            var row = new Grid();
+            row.ColumnDefinitions.Add(new ColumnDefinition());
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            row.Children.Add(body);
+            var remove = new Button
+            {
+                Content = "删除", FontSize = 12, Padding = new Thickness(10, 4, 10, 4), Margin = new Thickness(12, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Top, Tag = memory.Id, ToolTip = "删除这条学习记忆",
+            };
+            AutomationProperties.SetAutomationId(remove, $"MemoryDelete_{memory.Id}");
+            AutomationProperties.SetName(remove, DeleteName(memory.Content));
+            remove.Click += DeleteMemory;
+            Grid.SetColumn(remove, 1);
+            row.Children.Add(remove);
+            MemoryList.Items.Add(new Border
+            {
+                Background = MemoryCardBrush, BorderBrush = line, BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(9), Padding = new Thickness(11, 7, 11, 7),
+                Margin = new Thickness(0, 0, 0, 4), Child = row,
+            });
+        }
+    }
+
+    private async void DeleteMemory(object sender, RoutedEventArgs e)
+    {
+        if (service is not { } api || busy) return;
+        if (sender is not Button { Tag: string id } || string.IsNullOrEmpty(id)) return;
+        var version = session;
+        busy = true;
+        try
+        {
+            await api.DeleteMemory(id, token);
+            if (version != session) return;
+            SetMemoryStatus(MemoryDeletedHint);
+            await ReloadMemoriesAsync(version);
+        }
+        catch (Exception) when (version == session && !token.IsCancellationRequested)
+        {
+            SetMemoryStatus(MemoryDeleteError);
+            await ReloadMemoriesAsync(version);
+        }
+        catch (Exception) { }
         finally
         {
-            if (version == session) SaveMemory.IsEnabled = MemoryInput.IsEnabled = true;
+            if (version == session) busy = false;
         }
     }
 

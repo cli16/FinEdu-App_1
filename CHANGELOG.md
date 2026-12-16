@@ -6,6 +6,15 @@
 
 ### 新增
 
+- **内嵌 MCP 学习记忆（AI 自动决定并记录）**：学生工作区「最近状态」里的「学习记忆」由旧的 500 字单条手填 note 改为记忆列表（偏好 / 薄弱点 / 目标 / 笔记）；不再提供手动输入框、添加按钮或 `POST /workspace/memories`（返回 405），记忆由 AI 在答疑与练习中自动记录，可查看与逐条删除；旧版 500 字学习记忆首次打开时自动迁移为一条 `kind=note`、`source=旧版学习记忆` 的笔记。
+  - 新增 `backend/memory.py`：`MemoryStore` 将记忆逐条用 DPAPI 加密写入账户库 `workspaces\student\learning.sqlite3` 的 `memories` 表（`meta` 记录 `memory_schema`）；上限 200 条，内容 1–1000 字、学科/知识点 ≤60 字、标签 ≤10 个、依据 ≤500 字；按 `kind + subject + 归一化内容` 去重合并；`SOURCES`/`TOOL_SOURCES` 增加 `模型记忆`，`remember` 的 `source` 接受 `学习记忆`（默认）、`模型记忆`、`作业点评`。
+  - 新增 `MEMORY_POLICY` 隐藏指令协议：student 的 `tutor`/`quiz` 生成时在系统提示词末尾追加该指令，模型若判断本轮出现值得长期记住的学习偏好/目标/薄弱点/笔记，可在回答末尾另起独立行输出 `FINEDU_MEMORY:{单行 JSON}`（`kind`、`content` 必填，可选 `subject`/`tags`/`evidence`，各有长度与数量上限）；`strip_memory_markers` 在任何模式下剥离这些行并解析条目（仅 `tutor`/`quiz` 记录），非法条目静默丢弃，单次最多记录 5 条；`job.answer`、复制与交付只含剥离后的正文；`record_model_memories` 经 MCP `remember(..., source='模型记忆')` 尽力写入，失败只记 warning、不影响答案、成绩与报告；标记内容入库前已由 `generate()` 做密钥脱敏。
+  - 进程内 MCP 记忆服务（行式 JSON-RPC 2.0，不监听端口、不联网、不接外部 MCP、不新增依赖）：`initialize`、`notifications/initialized`、`ping`、`tools/list`、`tools/call`；工具 `remember {kind, content, subject?, tags?, evidence?, source?, id?}`、`recall {query?, kind?, subject?, limit?}`（`limit` 1–200，默认 50）、`forget {id}`、`overview {}`。`remember` 传 `id` 可更新已有条目。
+  - 答疑与练习（`tutor`/`quiz`）生成前经同一 MCP 客户端 `recall` 取记忆并注入提示词：`学习记忆：{"记忆条目":[...],"最近评价":...,"有错题轮次的知识点":...}`（类型顺序 偏好→目标→薄弱点→笔记，最多 20 条、单条内容 ≤300 字、JSON 总长 ≤4000 字符；记忆条目、最近评价与错题知识点全为空时不注入）；作业点评与备课设计不注入。
+  - 作业点评有效评分且含错题时，仍把每个错题知识点自动 `remember` 为 `kind=weakness`、`source=作业点评`、`tags=['错题']` 的薄弱点（不记录回答中的隐藏标记）；写入失败只记日志，不影响成绩保存与返回。
+  - 新增 `GET /workspace/memories`（全部条目与 `total`/`byKind`/`byKindLabels`/`bySubject`）与 `DELETE /workspace/memories/{id}`，仅 `student` 可用（`teacher` 403，未登录 401）；`POST /workspace/memories` 已删除（FastAPI 返回 405）；`GET /workspace` 不再返回 `note`，旧 `POST /workspace/note` 与 `StudyNote`/`SaveNote` 已删除。
+  - 桌面端记忆区去掉手动添加表单（`MemoryKind`/`MemorySubject`/`MemoryInput`/`SaveMemory`），改为固定提示条 `MemoryHint`、只读记忆列表与每条删除按钮；`MemoryStatus` 只显示短状态（`尚未记录`/`已自动记录`/`已删除`，加载失败 `未能加载学习记忆，请检查本地数据。`、删除失败 `未能删除，请检查本地数据后重试。`），完整提示句统一由 `MemoryHint` 展示一次；`desktop/Backend.cs` 删除 `AddMemory`/`MemorySaveResult`，保留 `Memories`/`DeleteMemory`。
+  - 新增 `tests/test_memory.py`（18 项：`MemoryStoreTests` 13 项覆盖存储/旧 note 迁移与损坏重试/MCP 协议/注入选条/自动薄弱点/隐藏标记解析、记录与失败隔离，`MemoryApiTests` 5 项覆盖 `GET`/`DELETE` 记忆接口、无手动 `POST`（405）、自动写入与注入、失败隔离/503、记忆读取失败不阻塞答疑与练习），扩充 `tests/test_workspace.py`（6 项，含记忆接口、答疑与练习注入、自动写入、自动薄弱点、teacher 403）与 `tests/ui_login.ps1`（空态无手动控件 → 加载夹具 → 删除 → 重启保留 → 错题切换 UIA 冒烟）；测试总数 49 → 67。
 - 学生侧「最近状态」固定工作区：逐轮保存有效作业评分、知识点、错题和点评，折线图支持点击分数、翻页回看。学习目标、近期评价和易错轮次的知识点用于答疑和练习。
 - 每满 5 次成绩额外请求一次 AI 阶段评价。新评价成功保存前一直显示上一份；失败、中断、重启和清空会话均不清空旧评价。工作区内容使用 DPAPI 保护，后端按账户限制访问和任务查询、取消。新增离线服务测试和桌面重启、错题、记忆回归。
 - 回复中展示 **思考过程（reasoning）**，可点击表头展开/收起：
@@ -35,9 +44,12 @@
 
 ### 变更
 
+- 学生工作区的「学习记忆」改为 AI 自动记录的记忆列表（仅查看 + 每条删除按钮）：列表展示类型、学科/知识点、`#标签`、来源与时间、正文和可选依据；计数、状态与空态提示同步更新，不提供手动添加或编辑。旧 500 字单条输入框、`StudyNote`/`SaveNote`、`Workspace.memory`/`save_note`、旧 `note` 字段以及 `POST /workspace/memories`、`AddMemory` 已移除，不再回填输入框。
+- 旧版学习记忆迁移：首次打开工作区时把旧 `notes` 行内容（超 1000 字截断）幂等写入为一条 `id=mem_legacy0001` 的笔记；旧行保留但不再读取，迁移失败不阻塞打开。
+- 学习记忆仅 `student` 可用，继续使用 Windows DPAPI 逐条加密保存于本机 `workspaces\student\learning.sqlite3`，不联网、不写入日志或会话记录；界面提示「学习记忆由 AI 在答疑与练习中自动记录；可删除不想保留的条目，勿填写个人信息。」。
+- `tests/test_workspace.py` 与 `tests/study_fixture.py` 同步新契约与夹具（两条固定 id 记忆：`mem_fixture01` 作业点评薄弱点、`mem_fixture02` 模型记忆偏好）；`tests/ui_login.ps1` 每次运行都包含「空态且无手动添加控件 → 加载两条夹具记忆并查看 → 删除一条 → 重启确认删除持久/剩余条目仍在 → 错题切换」，断言 `MemoryStatus` 依次为 `尚未记录` → `已自动记录` → `已删除` → `已自动记录`，`MemoryHint` 始终显示完整提示句；`-StudyPreview` 重截 `FinEdu-workspace.png`、`FinEdu-student.png`；`-UpdatePreviews` 另重截登录页与主界面预览（`FinEdu-login.png`、`FinEdu-preview.png`，也重截 `FinEdu-student.png`、`FinEdu-workspace.png`）。
 - 练习生成结果区在正文上方新增「文本」小标题（`AnswerLabel`），原 `Answer` 文本与复制逻辑保持不变；切换模式/会话记录时交付区按当前任务与状态显示或隐藏。
 - 学生侧栏收起时，「新建任务」与「最近状态」之间留出 18 DIP，与上方 Logo 的间距保持一致。
-- 学生工作区的「学习记忆」输入框改为与保存按钮一致的圆角，输入时以青绿色边框提示焦点。
 - 登录窗改为输入式账户名（不再有首次设置/确认密码/下拉选择）；demo 账户固定为 `teacher`、`student`，密码与账户名相同。
 - 知识答疑改为上方连续对话、底部固定输入框。支持单条回答复制、回到最新、快捷示例和生成中停止；四种模式的底部 AI 与隐私提示居中显示。
 - 重新设计思考等级滑块：青蓝紫波带随档位改变波幅与流速，点击或按键时星芒圆钮从当前位置滑向目标并轻微回弹。拖动仍实时预览、松手提交；关闭系统动画时直接切档。
@@ -55,6 +67,7 @@
 
 ### 文档
 
+- 更新 `README.md`（学生工作区「学习记忆」改为 AI 自动决定并记录：说明、数据目录、使用限制、常见问题、源码导航与测试说明）、`HANDOVER.md`（文件表、接口与 MCP 契约、隐藏指令协议、注入选条与自动薄弱点规则、写域、冒烟清单、UIA 表、快照与限制、红线）与 `CHANGELOG.md`，记录内嵌 MCP 学习记忆的自动记录方案。
 - 更新 `THIRD_PARTY_NOTICES.md`（补充 Markdig 与 WpfMath / XamlMath.Shared 许可声明）、`README.md` 与 `HANDOVER.md`。
 - 补充思考过程的文件清单、`/jobs` 契约与 UIA 约定（`README.md`、`HANDOVER.md`）。
 - `README.md` 新增「账户与登录（demo 版）」并改写密钥与数据边界；`HANDOVER.md` 同步 `/auth` 契约、账户文件、`secret.dpapi`、登录窗口 UIA 约定与红线。
