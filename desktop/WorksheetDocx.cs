@@ -22,7 +22,17 @@ internal static class WorksheetDocx
     private const string Brand = "0F5A50";
     private const string Ink = "14343D";
 
-    public static byte[] Build(string prompt, string answer, string? title = null)
+    public static byte[] Build(string prompt, string answer, string? title = null) =>
+        Build(prompt, answer, title, report: false);
+
+    /// <summary>
+    /// Weekly study report layout: same scanner / typography / OMML as the worksheet, but branded
+    /// for the study coach and without the worksheet prompt block, name/class/date line or 练习生成 labels.
+    /// </summary>
+    public static byte[] BuildReport(string week, string markdown) =>
+        Build("", markdown, week + " 学习周报", report: true);
+
+    private static byte[] Build(string prompt, string answer, string? title, bool report)
     {
         var scanner = new Scanner(answer, title);
         var blocks = scanner.Scan();
@@ -37,9 +47,9 @@ internal static class WorksheetDocx
             ("docProps/app.xml", Utf8(AppProps)),
             ("word/_rels/document.xml.rels", Utf8(DocumentRels)),
             ("word/styles.xml", Utf8(Styles)),
-            ("word/header1.xml", Serialize(WriteHeader)),
+            ("word/header1.xml", Serialize(w => WriteHeader(w, report))),
             ("word/footer1.xml", Serialize(WriteFooter)),
-            ("word/document.xml", Serialize(w => WriteDocument(w, docTitle, promptLine, blocks))),
+            ("word/document.xml", Serialize(w => WriteDocument(w, docTitle, promptLine, blocks, report))),
         };
 
         using var buffer = new MemoryStream();
@@ -103,7 +113,7 @@ internal static class WorksheetDocx
         w.WriteEndElement();
     }
 
-    private static void WriteHeader(XmlWriter w)
+    private static void WriteHeader(XmlWriter w, bool report = false)
     {
         w.WriteStartElement("w", "hdr", W);
         w.WriteAttributeString("xmlns", "r", null, R);
@@ -113,7 +123,7 @@ internal static class WorksheetDocx
         w.WriteAttributeString("w", "val", W, "FinHeader");
         w.WriteEndElement();
         w.WriteEndElement();
-        WritePlainTextRun(w, "FinEdu · 练习生成");
+        WritePlainTextRun(w, report ? "FinEdu · 学习教练 · 周报" : "FinEdu · 练习生成");
         w.WriteStartElement("w", "r", W);
         w.WriteStartElement("w", "tab", W);
         w.WriteEndElement();
@@ -180,34 +190,50 @@ internal static class WorksheetDocx
 
     // ---------------------------------------------------------------- document
 
-    private static void WriteDocument(XmlWriter w, string title, string prompt, List<Block> blocks)
+    private static void WriteDocument(XmlWriter w, string title, string prompt, List<Block> blocks, bool report = false)
     {
         w.WriteStartElement("w", "document", W);
         w.WriteAttributeString("xmlns", "r", null, R);
         w.WriteAttributeString("xmlns", "m", null, LatexOmml.M);
         w.WriteStartElement("w", "body", W);
 
-        // Title block: eyebrow, title, prompt, brand rule, name/class/date line.
-        BeginParagraph(w, style: "FinEyebrow", after: 40, line: 260);
-        WriteRun(w, "FinEdu · 练习生成", new Fmt());
-        EndParagraph(w);
-
-        BeginParagraph(w, style: "FinTitle", after: 80, line: 280);
-        WriteRun(w, title, new Fmt());
-        EndParagraph(w);
-
-        if (prompt.Length > 0 && !string.Equals(prompt, title, StringComparison.Ordinal))
+        if (report)
         {
-            BeginParagraph(w, before: 20, after: 100, line: 280);
-            WriteRun(w, "生成要求：", new Fmt { Bold = true, Color = "5A6B6B" });
-            WriteRun(w, prompt, new Fmt { Color = "5A6B6B" });
+            // Weekly report title block: coach eyebrow, report title and brand rule only.
+            BeginParagraph(w, style: "FinEyebrow", after: 40, line: 260);
+            WriteRun(w, "FinEdu · 学习教练 · 周报", new Fmt());
+            EndParagraph(w);
+
+            BeginParagraph(w, style: "FinTitle", after: 80, line: 280);
+            WriteRun(w, title, new Fmt());
+            EndParagraph(w);
+
+            WriteParagraphWithBorder(w, bottom: (12, Brand), before: 0, after: 160);
+        }
+        else
+        {
+            // Title block: eyebrow, title, prompt, brand rule, name/class/date line.
+            BeginParagraph(w, style: "FinEyebrow", after: 40, line: 260);
+            WriteRun(w, "FinEdu · 练习生成", new Fmt());
+            EndParagraph(w);
+
+            BeginParagraph(w, style: "FinTitle", after: 80, line: 280);
+            WriteRun(w, title, new Fmt());
+            EndParagraph(w);
+
+            if (prompt.Length > 0 && !string.Equals(prompt, title, StringComparison.Ordinal))
+            {
+                BeginParagraph(w, before: 20, after: 100, line: 280);
+                WriteRun(w, "生成要求：", new Fmt { Bold = true, Color = "5A6B6B" });
+                WriteRun(w, prompt, new Fmt { Color = "5A6B6B" });
+                EndParagraph(w);
+            }
+
+            WriteParagraphWithBorder(w, bottom: (12, Brand), before: 0, after: 120);
+            BeginParagraph(w, before: 60, after: 240, line: 300);
+            WriteRun(w, "姓名：________________　班级：________________　日期：________________", new Fmt { Color = "3B4B4B" });
             EndParagraph(w);
         }
-
-        WriteParagraphWithBorder(w, bottom: (12, Brand), before: 0, after: 120);
-        BeginParagraph(w, before: 60, after: 240, line: 300);
-        WriteRun(w, "姓名：________________　班级：________________　日期：________________", new Fmt { Color = "3B4B4B" });
-        EndParagraph(w);
 
         foreach (var block in blocks) WriteBlock(w, block);
 

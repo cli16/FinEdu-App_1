@@ -1,0 +1,493 @@
+using System.IO;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Documents;
+using System.Windows.Media;
+
+namespace FinEduApp;
+
+/// <summary>
+/// 学习档案窗口：学习方法论、学习者画像、周计划、进度、错题本与周报。
+/// 数据来自工作区 study-coach 目录（GET /study/archive）；周报可应用内查看或导出 Word。
+/// </summary>
+public partial class StudyArchiveWindow : Window
+{
+    private static readonly Brush InkBrush = Hex("#172F39");
+    private static readonly Brush MutedBrush = Hex("#5B727B");
+    private static readonly Brush TealBrush = Hex("#006C63");
+    private static readonly Brush LineBrush = Hex("#DCE5E6");
+    private static readonly Brush RowBrush = Hex("#F7FAFA");
+    private static readonly Brush ChipBrush = Hex("#E4F2EF");
+    private static readonly Brush NeutralBrush = Hex("#EEF1F2");
+    private static readonly Brush AmberBrush = Hex("#FDF3DE");
+    private static readonly Brush AmberInk = Hex("#8A5A00");
+    private static readonly Brush WarnBrush = Hex("#B4432F");
+    private static readonly Brush WarnSoft = Hex("#FBEDE8");
+    private static readonly Brush ActiveTabBrush = Hex("#E3F2EF");
+
+    private readonly Backend service;
+    private readonly CancellationToken lifetime;
+    private readonly CancellationTokenSource closed = new();
+    private readonly Dictionary<string, Button> tabButtons = new();
+    private readonly string archiveDir;
+    private StudyArchiveSnapshot? snapshot;
+    private string activeTab = "profile";
+    private bool busy;
+    private bool exporting;
+
+    internal StudyArchiveWindow(Backend service, CancellationToken lifetime)
+    {
+        InitializeComponent();
+        this.service = service;
+        this.lifetime = lifetime;
+        archiveDir = ResolveArchiveDirectory();
+        tabButtons["skill"] = TabSkill;
+        tabButtons["profile"] = TabProfile;
+        tabButtons["plan"] = TabPlan;
+        tabButtons["progress"] = TabProgress;
+        tabButtons["mistakes"] = TabMistakes;
+        tabButtons["reports"] = TabReports;
+        Loaded += OnLoaded;
+        Closed += (_, _) => closed.Cancel();
+    }
+
+    // ---------------------------------------------------------------- lifecycle
+
+    private async void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        Loaded -= OnLoaded;
+        await LoadAsync(initial: true);
+    }
+
+    private async void RefreshClick(object sender, RoutedEventArgs e)
+    {
+        if (busy) return;
+        await LoadAsync(initial: snapshot == null);
+    }
+
+    private async void RetryClick(object sender, RoutedEventArgs e)
+    {
+        if (busy) return;
+        await LoadAsync(initial: snapshot == null);
+    }
+
+    private void CloseClick(object sender, RoutedEventArgs e) => Close();
+
+    private void OpenFolderClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            Directory.CreateDirectory(archiveDir);
+            DeliveryOpen.Reveal(archiveDir);
+        }
+        catch (Exception)
+        {
+            ArchiveStatus.Text = "无法打开档案文件夹，请手动前往：" + archiveDir;
+        }
+    }
+
+    private async Task LoadAsync(bool initial)
+    {
+        if (busy) return;
+        busy = true;
+        RefreshButton.IsEnabled = false;
+        foreach (var button in tabButtons.Values) button.IsEnabled = false;
+        LoadingPanel.Visibility = Visibility.Visible;
+        ErrorPanel.Visibility = Visibility.Collapsed;
+        ContentScroll.Visibility = Visibility.Collapsed;
+        try
+        {
+            var data = await service.StudyArchive(lifetime);
+            if (closed.IsCancellationRequested || lifetime.IsCancellationRequested) return;
+            snapshot = data ?? throw new ServiceError("学习档案返回为空。");
+            RenderAll();
+            ShowTab(initial ? DefaultTab(snapshot) : activeTab);
+            LoadingPanel.Visibility = Visibility.Collapsed;
+            ErrorPanel.Visibility = Visibility.Collapsed;
+            ContentScroll.Visibility = Visibility.Visible;
+        }
+        catch (OperationCanceledException)
+        {
+            if (closed.IsCancellationRequested || lifetime.IsCancellationRequested) return;
+            ShowError(null);
+            return;
+        }
+        catch (Exception ex)
+        {
+            if (closed.IsCancellationRequested || lifetime.IsCancellationRequested) return;
+            ShowError(ex is ServiceError ? null : ex.Message);
+            return;
+        }
+        finally
+        {
+            busy = false;
+            if (!closed.IsCancellationRequested)
+            {
+                RefreshButton.IsEnabled = true;
+                foreach (var button in tabButtons.Values) button.IsEnabled = true;
+            }
+        }
+    }
+
+    private void ShowError(string? detail)
+    {
+        LoadingPanel.Visibility = Visibility.Collapsed;
+        ContentScroll.Visibility = Visibility.Collapsed;
+        ErrorPanel.Visibility = Visibility.Visible;
+        ArchiveErrorDetail.Text = detail ?? "";
+        ArchiveErrorDetail.Visibility = string.IsNullOrWhiteSpace(detail) ? Visibility.Collapsed : Visibility.Visible;
+        ArchiveStatus.Text = "";
+    }
+
+    /// <summary>Opening a report in-app must never leave a half-drawn archive behind.</summary>
+    private void ViewReport(StudyReport report)
+    {
+        var week = report.Week ?? "";
+        try
+        {
+            var viewer = DocumentWindow.ForReport(week, report.Markdown ?? "");
+            viewer.Owner = this;
+            viewer.ShowDialog();
+        }
+        catch (Exception)
+        {
+            ArchiveStatus.Text = "无法打开周报，请稍后再试。";
+        }
+    }
+
+    private async Task ExportReportAsync(StudyReport report, Button button)
+    {
+        if (exporting) return;
+        var week = report.Week ?? "";
+        if (week.Length == 0) return;
+        exporting = true;
+        button.IsEnabled = false;
+        ArchiveStatus.Text = "正在导出 Word…";
+        var markdown = report.Markdown ?? "";
+        try
+        {
+            var dir = Path.Combine(archiveDir, "reports");
+            Directory.CreateDirectory(dir);
+            var path = Path.Combine(dir, week + ".docx");
+            var bytes = await Task.Run(() => WorksheetDocx.BuildReport(week, markdown));
+            if (closed.IsCancellationRequested) return;
+            await File.WriteAllBytesAsync(path, bytes);
+            if (closed.IsCancellationRequested) return;
+            ArchiveStatus.Text = "已导出 Word：reports/" + week + ".docx";
+        }
+        catch (Exception)
+        {
+            if (!closed.IsCancellationRequested) ArchiveStatus.Text = "导出 Word 失败，请检查学习档案文件夹。";
+        }
+        finally
+        {
+            exporting = false;
+            if (!closed.IsCancellationRequested) button.IsEnabled = true;
+        }
+    }
+
+    // ---------------------------------------------------------------- tabs
+
+    private static string DefaultTab(StudyArchiveSnapshot data)
+    {
+        if (data.Reports is { Count: > 0 }) return "reports";
+        if (!string.IsNullOrWhiteSpace(data.Plan)) return "plan";
+        return "profile";
+    }
+
+    private void TabClick(object sender, RoutedEventArgs e)
+    {
+        if (busy || snapshot == null) return;
+        if (sender is Button { Tag: string key } && tabButtons.ContainsKey(key)) ShowTab(key);
+    }
+
+    private void ShowTab(string key)
+    {
+        if (!tabButtons.ContainsKey(key)) key = "profile";
+        activeTab = key;
+        SkillPage.Visibility = key == "skill" ? Visibility.Visible : Visibility.Collapsed;
+        ProfilePage.Visibility = key == "profile" ? Visibility.Visible : Visibility.Collapsed;
+        PlanPage.Visibility = key == "plan" ? Visibility.Visible : Visibility.Collapsed;
+        ProgressPage.Visibility = key == "progress" ? Visibility.Visible : Visibility.Collapsed;
+        MistakesPage.Visibility = key == "mistakes" ? Visibility.Visible : Visibility.Collapsed;
+        ReportsPage.Visibility = key == "reports" ? Visibility.Visible : Visibility.Collapsed;
+        foreach (var pair in tabButtons)
+        {
+            var active = pair.Key == key;
+            pair.Value.Background = active ? ActiveTabBrush : Brushes.Transparent;
+            pair.Value.Foreground = active ? TealBrush : InkBrush;
+            pair.Value.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
+        }
+        ContentScroll.ScrollToVerticalOffset(0);
+        ContentScroll.ScrollToHorizontalOffset(0);
+    }
+
+    // ---------------------------------------------------------------- render
+
+    private void RenderAll()
+    {
+        var data = snapshot!;
+
+        var skill = data.Skill?.Markdown ?? "";
+        SkillBody.Text = skill;
+
+        var profile = data.Profile ?? "";
+        ProfileBody.Text = profile;
+        ProfileBody.Visibility = string.IsNullOrWhiteSpace(profile) ? Visibility.Collapsed : Visibility.Visible;
+        ProfileEmpty.Visibility = string.IsNullOrWhiteSpace(profile) ? Visibility.Visible : Visibility.Collapsed;
+
+        var plan = data.Plan ?? "";
+        PlanBody.Text = plan;
+        PlanBody.Visibility = string.IsNullOrWhiteSpace(plan) ? Visibility.Collapsed : Visibility.Visible;
+        PlanEmpty.Visibility = string.IsNullOrWhiteSpace(plan) ? Visibility.Visible : Visibility.Collapsed;
+
+        RenderProgress(data.Progress);
+        RenderMistakes(data.Mistakes);
+        RenderReports(data.Reports);
+    }
+
+    private void RenderProgress(StudyProgress? progress)
+    {
+        var tasks = progress?.Tasks ?? new List<StudyTask>();
+        var mastery = progress?.Mastery ?? new Dictionary<string, double>();
+        var streak = progress?.Streak ?? 0;
+        var week = progress?.Week ?? "";
+        var hasProgress = streak > 0 || tasks.Count > 0 || mastery.Count > 0 || week.Length > 0;
+
+        ProgressBody.Visibility = hasProgress ? Visibility.Visible : Visibility.Collapsed;
+        ProgressSummary.Visibility = hasProgress ? Visibility.Visible : Visibility.Collapsed;
+        ProgressEmpty.Visibility = hasProgress ? Visibility.Collapsed : Visibility.Visible;
+        ProgressTasks.Items.Clear();
+        MasteryList.Items.Clear();
+        if (!hasProgress) return;
+
+        var parts = new List<string>();
+        if (week.Length > 0) parts.Add("本周 " + week);
+        parts.Add("连续学习 " + streak + " 天");
+        if (tasks.Count > 0) parts.Add("本周任务 " + tasks.Count + " 项（已完成 " + tasks.Count(t => t.Status == "done") + " 项）");
+        ProgressSummary.Text = string.Join("  ·  ", parts);
+
+        if (tasks.Count == 0)
+        {
+            ProgressTasks.Items.Add(Txt("本周还没有任务记录。", 12.5, MutedBrush));
+        }
+        else
+        {
+            foreach (var task in tasks) ProgressTasks.Items.Add(TaskRow(task));
+        }
+
+        if (mastery.Count == 0)
+        {
+            MasteryList.Items.Add(Txt("还没有掌握度记录。", 12.5, MutedBrush, margin: new Thickness(0, 2, 0, 0)));
+        }
+        else
+        {
+            foreach (var pair in mastery.OrderByDescending(p => p.Value)) MasteryList.Items.Add(MasteryRow(pair.Key, pair.Value));
+        }
+    }
+
+    private void RenderMistakes(List<StudyMistake>? mistakes)
+    {
+        var items = mistakes ?? new List<StudyMistake>();
+        MistakeList.Items.Clear();
+        MistakesEmpty.Visibility = items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        MistakesSummary.Visibility = items.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        MistakesSummary.Text = items.Count == 0 ? "" : "共 " + items.Count + " 道错题 · 按下次复习日期安排重做";
+        foreach (var mistake in items) MistakeList.Items.Add(MistakeCard(mistake));
+    }
+
+    private void RenderReports(List<StudyReport>? reports)
+    {
+        var items = (reports ?? new List<StudyReport>())
+            .Where(r => !string.IsNullOrWhiteSpace(r.Week))
+            .OrderByDescending(r => r.Week, StringComparer.Ordinal)
+            .ToList();
+        ReportList.Items.Clear();
+        ReportsEmpty.Visibility = items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        foreach (var report in items) ReportList.Items.Add(ReportRow(report));
+    }
+
+    // ---------------------------------------------------------------- rows
+
+    private static Border TaskRow(StudyTask task)
+    {
+        var row = RowBorder();
+        var grid = new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(92) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(58) });
+
+        var date = Txt(task.Date ?? "", 12, MutedBrush);
+        Grid.SetColumn(date, 0);
+        grid.Children.Add(date);
+
+        var topic = Txt(task.Topic ?? "", 13.5, InkBrush, semibold: true, wrap: true, margin: new Thickness(0, 0, 8, 0));
+        Grid.SetColumn(topic, 1);
+        grid.Children.Add(topic);
+
+        var status = StatusChip(task.Status ?? "");
+        Grid.SetColumn(status, 2);
+        grid.Children.Add(status);
+
+        var scored = task.Score is not null;
+        var score = Txt(task.Score is { } value ? value.ToString("0.#") + " 分" : "—", 12.5, scored ? TealBrush : MutedBrush, semibold: scored);
+        score.HorizontalAlignment = HorizontalAlignment.Right;
+        Grid.SetColumn(score, 3);
+        grid.Children.Add(score);
+
+        row.Child = grid;
+        return row;
+    }
+
+    private static Border StatusChip(string status)
+    {
+        var (label, background, foreground) = status switch
+        {
+            "done" => ("已完成", ChipBrush, TealBrush),
+            "doing" => ("进行中", AmberBrush, AmberInk),
+            "skipped" => ("跳过", NeutralBrush, MutedBrush),
+            _ => ("待办", NeutralBrush, MutedBrush),
+        };
+        return Chip(label, background, foreground, new Thickness(0, 0, 2, 0));
+    }
+
+    private static Border MasteryRow(string topic, double value)
+    {
+        var clamped = double.IsNaN(value) ? 0 : Math.Clamp(value, 0, 1);
+        var stack = new StackPanel { Orientation = Orientation.Horizontal };
+        stack.Children.Add(Txt(topic, 13, InkBrush, margin: new Thickness(0, 0, 8, 0)));
+        stack.Children.Add(Txt((clamped * 100).ToString("0") + "%", 13, TealBrush, semibold: true));
+        return new Border
+        {
+            Background = ChipBrush,
+            CornerRadius = new CornerRadius(12),
+            Padding = new Thickness(12, 5, 12, 6),
+            Margin = new Thickness(0, 0, 8, 8),
+            Child = stack,
+        };
+    }
+
+    private static Border MistakeCard(StudyMistake mistake)
+    {
+        var card = RowBorder();
+        var stack = new StackPanel();
+
+        var head = new WrapPanel();
+        head.Children.Add(Chip("错题 " + (mistake.Id ?? ""), ChipBrush, TealBrush, new Thickness(0, 0, 6, 4)));
+        head.Children.Add(Chip(mistake.Topic ?? "", NeutralBrush, InkBrush, new Thickness(0, 0, 6, 4)));
+        head.Children.Add(Chip("错因：" + (mistake.ErrorType ?? ""), WarnSoft, WarnBrush, new Thickness(0, 0, 6, 4)));
+        head.Children.Add(Chip(mistake.Date ?? "", NeutralBrush, MutedBrush, new Thickness(0, 0, 0, 4)));
+        stack.Children.Add(head);
+
+        AddWrapped(stack, "题目：", mistake.Question ?? "", 2);
+        AddWrapped(stack, "我的作答：", mistake.MyAnswer ?? "", 4);
+        AddWrapped(stack, "正确答案：", mistake.CorrectAnswer ?? "", 4);
+        AddWrapped(stack, "复习安排：", "第 " + mistake.Stage + " 阶段 · 下次复习 " + (mistake.NextReview ?? ""), 4);
+
+        card.Child = stack;
+        return card;
+    }
+
+    private Border ReportRow(StudyReport report)
+    {
+        var week = report.Week ?? "";
+        var card = RowBorder();
+        var grid = new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        var left = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        left.Children.Add(Txt(week + " 学习周报", 14.5, InkBrush, semibold: true));
+        left.Children.Add(Txt("周次 " + week + " · Markdown 周报 · reports/" + week + ".md", 12, MutedBrush, margin: new Thickness(0, 4, 0, 0)));
+        Grid.SetColumn(left, 0);
+        grid.Children.Add(left);
+
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0) };
+
+        var view = new Button { Content = "查看", FontSize = 12, Padding = new Thickness(14, 6, 14, 6), Margin = new Thickness(0, 0, 8, 0) };
+        AutomationProperties.SetName(view, "查看周报：" + week);
+        AutomationProperties.SetAutomationId(view, "ArchiveReportView_" + week);
+        view.Click += (_, _) => ViewReport(report);
+        actions.Children.Add(view);
+
+        var export = new Button { Content = "导出 Word", FontSize = 12, Padding = new Thickness(12, 6, 12, 6) };
+        AutomationProperties.SetName(export, "导出 Word：" + week);
+        AutomationProperties.SetAutomationId(export, "ArchiveReportExport_" + week);
+        export.Click += async (_, _) => await ExportReportAsync(report, export);
+        actions.Children.Add(export);
+
+        Grid.SetColumn(actions, 1);
+        grid.Children.Add(actions);
+
+        card.Child = grid;
+        return card;
+    }
+
+    // ---------------------------------------------------------------- small helpers
+
+    private static string ResolveArchiveDirectory()
+    {
+        // Same root the backend uses for the account store: %LOCALAPPDATA%\FinEduApp.
+        var env = Environment.GetEnvironmentVariable("LOCALAPPDATA");
+        var data = !string.IsNullOrWhiteSpace(env)
+            ? env
+            : Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        return Path.Combine(data, "FinEduApp", "workspaces", "student", "study-coach");
+    }
+
+    private static Brush Hex(string value) => new SolidColorBrush((Color)ColorConverter.ConvertFromString(value));
+
+    private static TextBlock Txt(string text, double size, Brush brush, bool wrap = false, bool semibold = false, Thickness? margin = null)
+    {
+        return new TextBlock
+        {
+            Text = text,
+            FontSize = size,
+            Foreground = brush,
+            FontWeight = semibold ? FontWeights.SemiBold : FontWeights.Normal,
+            TextWrapping = wrap ? TextWrapping.Wrap : TextWrapping.NoWrap,
+            TextTrimming = wrap ? TextTrimming.None : TextTrimming.CharacterEllipsis,
+            Margin = margin ?? new Thickness(0),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+    }
+
+    private static Border Chip(string text, Brush background, Brush foreground, Thickness? margin = null)
+    {
+        return new Border
+        {
+            Background = background,
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(8, 2, 8, 3),
+            Margin = margin ?? new Thickness(0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = new TextBlock { Text = text, FontSize = 11.5, Foreground = foreground, FontWeight = FontWeights.SemiBold },
+        };
+    }
+
+    private static Border RowBorder() => new()
+    {
+        Background = RowBrush,
+        BorderBrush = LineBrush,
+        BorderThickness = new Thickness(1),
+        CornerRadius = new CornerRadius(10),
+        Padding = new Thickness(12, 9, 12, 10),
+        Margin = new Thickness(0, 0, 0, 7),
+    };
+
+    private static void AddWrapped(StackPanel stack, string label, string value, double top)
+    {
+        var block = new TextBlock
+        {
+            TextWrapping = TextWrapping.Wrap,
+            FontSize = 13,
+            Margin = new Thickness(0, top, 0, 0),
+            LineHeight = 21,
+        };
+        block.Inlines.Add(new Run(label) { Foreground = MutedBrush, FontSize = 12 });
+        block.Inlines.Add(new Run(value) { Foreground = InkBrush, FontSize = 13 });
+        stack.Children.Add(block);
+    }
+}

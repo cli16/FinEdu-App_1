@@ -13,7 +13,7 @@ using System.Windows.Threading;
 
 namespace FinEduApp;
 
-internal record Mode(string Code, string Name, string Question, string Example, bool TeacherOnly = false);
+internal record Mode(string Code, string Name, string Question, string Example, bool TeacherOnly = false, bool StudentOnly = false);
 
 internal sealed class ChatMessage(string role, string text, string state = "normal") : INotifyPropertyChanged
 {
@@ -46,7 +46,7 @@ internal sealed class Entry(Mode mode, string prompt, string? owner) : INotifyPr
     private string? customTitle;
 
     public Mode Mode { get; } = mode;
-    public bool IsConversation => Mode.Code == "tutor";
+    public bool IsConversation => Mode.Code is "tutor" or "coach";
     public string Prompt { get; } = prompt;
     public ObservableCollection<ChatMessage> Messages { get; } = [];
     public ChatMessage? Pending { get; set; }
@@ -97,7 +97,8 @@ public partial class MainWindow : Window
         new("tutor", "知识答疑", "你想弄懂什么？", "请用初中生能理解的例子，解释单利与复利的区别，并用 1000 元、年利率 3% 演示三年后的结果。"),
         new("lesson", "备课设计", "这节课要教什么？", "为高一学生设计一节 45 分钟的概率入门课，以抽签游戏导入，包含分组活动和随堂评价。", TeacherOnly: true),
         new("quiz", "练习生成", "想练习哪些知识点？", "为初二学生设计 5 道一次函数练习题，难度递增，包含一道生活应用题，答案与题目分开。"),
-        new("review", "作业点评", "贴入原题和学生的作答", "原题：解方程 2(x - 3) = 8。学生作答：2x - 3 = 8，所以 x = 5.5。请指出出错步骤，并提供一道巩固练习。")
+        new("review", "作业点评", "贴入原题和学生的作答", "原题：解方程 2(x - 3) = 8。学生作答：2x - 3 = 8，所以 x = 5.5。请指出出错步骤，并提供一道巩固练习。"),
+        new("coach", "学习教练", "今天想怎么学？", "【目标诊断】我的目标是提高初二数学成绩；每周可学 5 小时；目前函数和几何比较薄弱，请先出 5 道诊断题。", StudentOnly: true)
     ];
     private readonly Backend service;
     private readonly CancellationTokenSource lifetime = new();
@@ -118,9 +119,11 @@ public partial class MainWindow : Window
     private Mode mode = Options[0];
     private Entry? Selected => History.SelectedItem as Entry;
 
-    /// <summary>True when the composer is asking a follow-up inside the selected tutor conversation.</summary>
-    private bool Following => mode.Code == "tutor" && Selected is { IsConversation: true };
-    private bool FollowingActive => mode.Code == "tutor" && Selected is { IsConversation: true, Active: true };
+    /// <summary>知识答疑与学习教练都是多轮对话模式。</summary>
+    private bool Conversational => mode.Code is "tutor" or "coach";
+    /// <summary>True when the composer is asking a follow-up inside the selected conversation.</summary>
+    private bool Following => Conversational && Selected is { IsConversation: true };
+    private bool FollowingActive => Conversational && Selected is { IsConversation: true, Active: true };
 
     internal MainWindow(Backend service, Status status)
     {
@@ -307,7 +310,7 @@ public partial class MainWindow : Window
         AutomationProperties.SetName(Account, automationName ?? text);
     }
 
-    private bool CanShow(Mode option) => teacher || !option.TeacherOnly;
+    private bool CanShow(Mode option) => option.StudentOnly ? !teacher : (teacher || !option.TeacherOnly);
 
     private void ShowStudy(object sender, RoutedEventArgs e)
     {
@@ -640,6 +643,25 @@ public partial class MainWindow : Window
         Prompt.Focus();
         Prompt.CaretIndex = Prompt.Text.Length;
     }
+    private void UseCoachExample(object sender, RoutedEventArgs e)
+    {
+        Prompt.Text = (string)((Button)sender).Tag;
+        Prompt.Focus();
+        Prompt.CaretIndex = Prompt.Text.Length;
+    }
+
+    private void StudyArchiveClick(object sender, RoutedEventArgs e)
+    {
+        if (activeAccount != "student" || service.Username != "student") return;
+        try
+        {
+            new StudyArchiveWindow(service, lifetime.Token) { Owner = this }.ShowDialog();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"无法打开学习档案：{ex.Message}", "打开失败", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
 
     private void OpenChatActions(object sender, RoutedEventArgs e)
     {
@@ -652,25 +674,34 @@ public partial class MainWindow : Window
     private void UpdateComposer()
     {
         bool tutor = mode.Code == "tutor";
+        bool coach = mode.Code == "coach";
+        bool conversation = Conversational;
         TaskQuestion.Visibility = ClearButton.Visibility = TaskEmptyIcon.Visibility =
-            tutor ? Visibility.Collapsed : Visibility.Visible;
+            conversation ? Visibility.Collapsed : Visibility.Visible;
         ChatActions.Visibility = ChatWelcome.Visibility = ChatExamples.Visibility =
-            tutor ? Visibility.Visible : Visibility.Collapsed;
+            conversation ? Visibility.Visible : Visibility.Collapsed;
+        ChatExamples.Visibility = tutor ? Visibility.Visible : Visibility.Collapsed;
+        CoachExamples.Visibility = coach ? Visibility.Visible : Visibility.Collapsed;
+        ChatWelcomeTitle.Visibility = coach ? Visibility.Collapsed : Visibility.Visible;
+        CoachWelcomeTitle.Visibility = CoachWelcomeSub.Visibility = coach ? Visibility.Visible : Visibility.Collapsed;
+        StudyArchiveButton.Visibility = coach && activeAccount == "student" ? Visibility.Visible : Visibility.Collapsed;
         Question.Text = Following ? "你想继续追问什么？" : mode.Question;
         if (activeAccount == "student" && mode.Code == "review")
             Question.Text = "贴入原题和作答 · 每 5 次成绩自动调用 AI 评价";
-        Hint.Text = tutor ? (Following ? "继续追问…" : "输入你的问题…") : "例如：" + mode.Example;
+        Hint.Text = coach
+            ? (Following ? "继续追问…" : "和教练说你的学习目标，或粘贴你的作答…")
+            : tutor ? (Following ? "继续追问…" : "输入你的问题…") : "例如：" + mode.Example;
         Example.Visibility = Following ? Visibility.Collapsed : Visibility.Visible;
-        Run.Style = (Style)FindResource(tutor ? "ChatSend" : "Primary");
-        Run.Content = tutor ? (Following ? "发送追问" : "发送问题") : "提交任务   ↗";
-        Run.ToolTip = tutor ? "发送 (Ctrl + Enter)" : null;
-        Copy.Style = (Style)FindResource(tutor ? "ChatAction" : typeof(Button));
+        Run.Style = (Style)FindResource(conversation ? "ChatSend" : "Primary");
+        Run.Content = conversation ? (Following ? "发送追问" : "发送问题") : "提交任务   ↗";
+        Run.ToolTip = conversation ? "发送 (Ctrl + Enter)" : null;
+        Copy.Style = (Style)FindResource(conversation ? "ChatAction" : typeof(Button));
     }
 
     private void RefreshInput()
     {
         Hint.Visibility = Prompt.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-        LengthLabel.Text = mode.Code == "tutor"
+        LengthLabel.Text = Conversational
             ? $"{Prompt.Text.Length} / 8000     Ctrl + Enter 发送"
             : $"{Prompt.Text.Length} / 8000        按下 Ctrl + Enter 进行提交";
         Run.IsEnabled = CanShow(mode) && status?.Configured == true && selectedModel != null &&
@@ -687,10 +718,10 @@ public partial class MainWindow : Window
     private async void Submit(object sender, RoutedEventArgs e)
     {
         if (status?.Configured != true || !Run.IsEnabled || selectedModel is not { } model) return;
-        if (mode.Code == "tutor" && Selected is { IsConversation: true, Active: true }) return;
+        if (Conversational && Selected is { IsConversation: true, Active: true }) return;
         var effort = selectedEffort;
         var promptText = Prompt.Text.Trim();
-        var followUp = mode.Code == "tutor" && Selected is { IsConversation: true, Active: false };
+        var followUp = Conversational && Selected is { IsConversation: true, Active: false };
         if (entries.Count(x => x.Active) >= MaxActiveTasks) { MessageBox.Show(this, "队列已满，请稍后再提交。"); return; }
 
         ChatTurn[] history = followUp ? BuildHistory(Selected!) : [];
@@ -853,7 +884,9 @@ public partial class MainWindow : Window
         Counter.Text = count == 0 ? "" : $"{count} 个进行中";
         var conversation = item is { IsConversation: true };
         var tutorIdle = item == null && mode.Code == "tutor";
-        ResultHeader.Visibility = tutorIdle ? Visibility.Collapsed : Visibility.Visible;
+        var coachIdle = item == null && mode.Code == "coach";
+        var conversationIdle = tutorIdle || coachIdle;
+        ResultHeader.Visibility = conversationIdle ? Visibility.Collapsed : Visibility.Visible;
         ResultTitle.Text = conversation ? item!.Title : "生成结果";
         ResultStatus.Text = item?.Label ?? "";
         bool canStop = item?.Info.State is "queued" or "running";
@@ -865,7 +898,7 @@ public partial class MainWindow : Window
         ConversationScroll.Visibility = conversation ? Visibility.Visible : Visibility.Collapsed;
         var source = conversation ? item!.Messages : null;
         if (!ReferenceEquals(ConversationList.ItemsSource, source)) ConversationList.ItemsSource = source;
-        Answer.Visibility = conversation || tutorIdle ? Visibility.Collapsed : Visibility.Visible;
+        Answer.Visibility = conversation || conversationIdle ? Visibility.Collapsed : Visibility.Visible;
         // A conversation carries one thinking chain per bubble, so the shared panel stays empty.
         AnswerThinking.Text = conversation ? "" : item?.Info.Reasoning ?? "";
         if (conversation)
@@ -895,7 +928,8 @@ public partial class MainWindow : Window
         if (Answer.Text != text) Answer.Text = text;
         Empty.Visibility = text.Length > 0 ? Visibility.Collapsed : Visibility.Visible;
         EmptyText.Text = item == null
-            ? (tutorIdle ? "直接提问，或从下面的例子开始" : "输入问题，或从示例开始")
+            ? (coachIdle ? "告诉教练你的学习目标，或从下面的示例开始"
+                : tutorIdle ? "直接提问，或从下面的例子开始" : "输入问题，或从示例开始")
             : item.Active ? $"{item.Label}，可以继续新建任务" : "已取消，可编辑后重新提交";
     }
 

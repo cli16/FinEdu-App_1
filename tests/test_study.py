@@ -1,0 +1,469 @@
+import asyncio
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import httpx
+
+from backend import agent as agent_module
+from backend import api as api_module
+from backend import study
+from backend.accounts import AccountStore
+from backend.api import SECRET_ENV, create_app
+from backend.study import (ERR_READ, ERR_SKILL, MISTAKE_FIELDS, PROMPT_PROFILE, TRUNCATED, StudyError,
+                           apply_study_ops, archive_root, build_coach_prompt, load_skill, read_archive,
+                           strip_study_markers)
+from backend.vault import Vault, dpapi
+
+
+def mistake_entry(memory_id='001', **overrides):
+    entry = {'id': memory_id, 'date': '2026-12-16', 'topic': '分配律', 'question': '展开 2(x − 3)',
+             'my_answer': '2x − 3', 'correct_answer': '2x − 6', 'error_type': '计算失误',
+             'stage': 1, 'next_review': '2026-12-17'}
+    entry.update(overrides)
+    return entry
+
+
+class StudyStoreTests(unittest.TestCase):
+    def test_skill_contains_loop_methodology_and_rubric(self):
+        skill = load_skill()
+        self.assertEqual(skill.name, 'study-coach')
+        self.assertIn('学习闭环', skill.description)
+        text = skill.markdown
+        for section in ('## 角色', '## 七步流程', '## 提问策略', '## 批改 Rubric', '## 文件更新规则'):
+            self.assertIn(section, text)
+        for step in ('目标诊断', '周计划', '每日学习', '主动回忆', '批改归档', '间隔复习', '周复盘'):
+            self.assertIn(step, text)
+        for phrase in ('先出题、后答案', '概念理解', '计算失误', '审题偏差', '记忆遗忘', '迁移困难',
+                       'stage', 'next_review', 'profile.md', 'plan/plan.md', 'progress/progress.json',
+                       'mistakes/mistakes.csv', 'reports/<YYYY-Www>.md', 'FINEDU_STUDY', '【周复盘】'):
+            self.assertIn(phrase, text)
+        # A missing / malformed skill file yields the fixed, user-safe error.
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'SKILL.md'
+            with self.assertRaises(StudyError) as caught:
+                load_skill(path)
+            self.assertEqual(str(caught.exception), ERR_SKILL)
+            path.write_text('---\nname: other\ndescription: x\n---\n\n## 角色\n', encoding='utf-8')
+            with self.assertRaises(StudyError) as caught:
+                load_skill(path)
+            self.assertEqual(str(caught.exception), ERR_SKILL)
+            path.write_text('---\nname: study-coach\ndescription: 描述\n---\n\n## 角色\n\n缺少其它小节\n',
+                            encoding='utf-8')
+            with self.assertRaises(StudyError) as caught:
+                load_skill(path)
+            self.assertEqual(str(caught.exception), ERR_SKILL)
+
+    def test_strip_study_markers_removes_lines_and_keeps_only_dicts(self):
+        marker = 'FINEDU_STUDY:'
+        answer = ('下面是诊断题。\n\n'
+                  + marker + json.dumps({'op': 'profile', 'markdown': '# 画像'}, ensure_ascii=False) + '\n'
+                  + '  ' + marker + json.dumps({'op': 'progress', 'streak': 2}, ensure_ascii=False) + '  \n'
+                  + marker + '{bad json\n'
+                  + marker + '[1, 2]\n'
+                  + marker + '"text"\n'
+                  + marker + json.dumps({'op': 'report', 'week': '2026-W51', 'markdown': '周报'},
+                                        ensure_ascii=False) + '\n'
+                  + '正文结束。\n')
+        text, ops = strip_study_markers(answer)
+        self.assertEqual(text, '下面是诊断题。\n\n正文结束。')
+        self.assertEqual(ops, [{'op': 'profile', 'markdown': '# 画像'}, {'op': 'progress', 'streak': 2},
+                               {'op': 'report', 'week': '2026-W51', 'markdown': '周报'}])
+        # A plain answer is returned untouched, including trailing whitespace.
+        plain = '   普通回答\n\n保留空白  '
+        self.assertEqual(strip_study_markers(plain), (plain, []))
+        # A marker that is not at the start of its line is plain text.
+        inline = '正文 FINEDU_STUDY: {"op":"profile","markdown":"x"} 同行'
+        self.assertEqual(strip_study_markers(inline), (inline, []))
+
+    def test_profile_and_plan_are_written_atomically_and_validated(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            base = archive_root(root)
+            with self.assertLogs('backend.study', level='WARNING') as logs:
+                applied = apply_study_ops(root, [
+                    {'op': 'profile', 'markdown': '  # 画像\n\n目标：期末 90 分\n  '},
+                    {'op': 'plan', 'markdown': '# 第 1 周计划\n\n- 周一：一元一次方程\n'},
+                    {'op': 'profile', 'markdown': ''},
+                    {'op': 'plan', 'markdown': 12},
+                    {'op': 'profile', 'markdown': 'x' * 20_001},
+                    {'op': 'unknown', 'markdown': 'x'},
+                    'not a dict',
+                ])
+            self.assertEqual(len(logs.output), 4)
+            self.assertEqual(applied, ['profile', 'plan'])
+            self.assertEqual((base / 'profile.md').read_text(encoding='utf-8'), '# 画像\n\n目标：期末 90 分\n')
+            self.assertEqual((base / 'plan' / 'plan.md').read_text(encoding='utf-8'),
+                             '# 第 1 周计划\n\n- 周一：一元一次方程\n')
+            # Re-running writes the full new version instead of appending, and leaves no temp files.
+            self.assertEqual(apply_study_ops(root, [{'op': 'profile', 'markdown': '新画像'}]), ['profile'])
+            self.assertEqual((base / 'profile.md').read_text(encoding='utf-8'), '新画像\n')
+            self.assertEqual(sorted(path.name for path in base.rglob('*') if path.is_file()),
+                             ['plan.md', 'profile.md'])
+
+    def test_progress_merges_tasks_mastery_streak_and_rejects_bad_values(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            with self.assertLogs('backend.study', level='WARNING') as logs:
+                applied = apply_study_ops(root, [
+                    {'op': 'progress', 'week': '2026-W51', 'streak': 3,
+                     'tasks': [{'date': '2026-12-14', 'topic': '一元一次方程', 'status': 'done', 'score': 85},
+                               {'date': '2026-12-15', 'topic': '分配律', 'status': 'todo'}],
+                     'mastery': {'一元一次方程': 0.8, '分配律': 0.4}},
+                    {'op': 'progress', 'streak': 4,
+                     'tasks': [{'date': '2026-12-15', 'topic': '分配律', 'status': 'done', 'score': 92}],
+                     'mastery': {'分配律': 0.7}},
+                    {'op': 'progress', 'streak': 10_001},
+                    {'op': 'progress', 'streak': True},
+                    {'op': 'progress', 'week': 'W51'},
+                    {'op': 'progress', 'tasks': [{'date': '2026/12/15', 'topic': 'x', 'status': 'todo'}]},
+                    {'op': 'progress', 'tasks': [{'date': '2026-12-15', 'topic': 'x', 'status': 'later'}]},
+                    {'op': 'progress', 'tasks': [{'date': '2026-12-15', 'topic': 'x', 'status': 'todo',
+                                                  'score': 101}]},
+                    {'op': 'progress', 'mastery': {'分配律': 1.5}},
+                    {'op': 'progress', 'mastery': {'': 0.5}},
+                    {'op': 'progress', 'unknown': 1},
+                ])
+            self.assertEqual(len(logs.output), 9)
+            self.assertEqual(applied, ['progress', 'progress'])
+            progress_file = archive_root(root) / 'progress' / 'progress.json'
+            data = json.loads(progress_file.read_text(encoding='utf-8'))
+            self.assertEqual(data['week'], '2026-W51')
+            self.assertEqual(data['streak'], 4)
+            self.assertEqual(data['tasks'], [
+                {'date': '2026-12-14', 'topic': '一元一次方程', 'status': 'done', 'score': 85},
+                {'date': '2026-12-15', 'topic': '分配律', 'status': 'done', 'score': 92}])
+            self.assertEqual(data['mastery'], {'一元一次方程': 0.8, '分配律': 0.7})
+            # Exceeding the 400-task cap rejects the whole op instead of truncating silently.
+            too_many = [{'date': '2026-12-01', 'topic': f'主题 {index}', 'status': 'todo'}
+                        for index in range(400)]
+            with self.assertLogs('backend.study', level='WARNING') as logs:
+                self.assertEqual(apply_study_ops(root, [{'op': 'progress', 'tasks': too_many}]), [])
+            self.assertEqual(len(logs.output), 1)
+            self.assertEqual(len(json.loads(progress_file.read_text(encoding='utf-8'))['tasks']), 2)
+
+    def test_mistakes_auto_ids_overwrite_review_and_csv_format(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            base = archive_root(root)
+            auto = {key: value for key, value in mistake_entry().items() if key != 'id'}
+            with self.assertLogs('backend.study', level='WARNING') as logs:
+                applied = apply_study_ops(root, [
+                    {'op': 'mistake', 'entry': mistake_entry('001')},
+                    {'op': 'mistake', 'entry': {**auto, 'topic': '一元一次方程', 'question': '解 2x + 4 = 10',
+                                                'my_answer': 'x = 2', 'correct_answer': 'x = 3',
+                                                'error_type': '审题偏差'}},
+                    {'op': 'mistake', 'entry': mistake_entry('bad', error_type='粗心')},
+                    {'op': 'mistake', 'entry': mistake_entry('bad', stage=9)},
+                    {'op': 'mistake', 'entry': mistake_entry('bad', date='2026/12/16')},
+                    {'op': 'mistake', 'entry': mistake_entry('001', my_answer='2x − 6', correct_answer='2x − 6')},
+                ])
+            self.assertEqual(len(logs.output), 3)
+            self.assertEqual(applied, ['mistake', 'mistake', 'mistake'])
+            rows = read_archive(root)['mistakes']
+            self.assertEqual([row['id'] for row in rows], ['001', '002'])
+            self.assertEqual(rows[0]['my_answer'], '2x − 6')
+            self.assertEqual((rows[1]['topic'], rows[1]['error_type'], rows[1]['stage']),
+                             ('一元一次方程', '审题偏差', 1))
+            # review only updates existing rows; its stage/date are validated.
+            with self.assertLogs('backend.study', level='WARNING') as logs:
+                applied = apply_study_ops(root, [
+                    {'op': 'review', 'id': '001', 'stage': 2, 'next_review': '2026-12-19'},
+                    {'op': 'review', 'id': '999', 'stage': 2, 'next_review': '2026-12-19'},
+                    {'op': 'review', 'id': '002', 'stage': 2, 'next_review': 'bad-date'},
+                    {'op': 'review', 'id': '002', 'stage': -1, 'next_review': '2026-12-19'},
+                ])
+            self.assertEqual(len(logs.output), 3)
+            self.assertEqual(applied, ['review'])
+            row = read_archive(root)['mistakes'][0]
+            self.assertEqual((row['stage'], row['next_review']), (2, '2026-12-19'))
+            # Non-numeric ids are allowed and do not disturb the numeric auto-numbering.
+            self.assertEqual(apply_study_ops(root, [{'op': 'mistake', 'entry': mistake_entry('keep-1')}]),
+                             ['mistake'])
+            self.assertEqual(apply_study_ops(root, [{'op': 'mistake', 'entry': auto}]), ['mistake'])
+            self.assertEqual([row['id'] for row in read_archive(root)['mistakes']],
+                             ['001', '002', 'keep-1', '003'])
+            raw = (base / 'mistakes' / 'mistakes.csv').read_bytes()
+            self.assertTrue(raw.startswith(b'\xef\xbb\xbf'))
+            header = raw.decode('utf-8-sig').splitlines()[0]
+            self.assertEqual(header, ','.join(MISTAKE_FIELDS))
+            # The 500-row cap appends only while there is room.
+            entries = [{'op': 'mistake', 'entry': mistake_entry(f'm{index:03d}', topic=f'知识点 {index}')}
+                       for index in range(500)]
+            with self.assertLogs('backend.study', level='WARNING') as logs:
+                for start in range(0, 500, 20):
+                    apply_study_ops(root, entries[start:start + 20])
+            self.assertEqual(len(logs.output), 4)
+            ids = [row['id'] for row in read_archive(root)['mistakes']]
+            self.assertEqual(len(ids), 500)
+            self.assertIn('m495', ids)
+            self.assertNotIn('m496', ids)
+
+    def test_reports_are_limited_to_twelve_newest_weeks(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            base = archive_root(root)
+            ops = [{'op': 'report', 'week': f'2026-W{index:02d}', 'markdown': f'# 周报 {index}\n\n内容 {index}'}
+                   for index in range(1, 14)]
+            ops.append({'op': 'report', 'week': '2026-51', 'markdown': '坏周次'})
+            ops.append({'op': 'report', 'week': '2027-W01', 'markdown': ''})
+            with self.assertLogs('backend.study', level='WARNING') as logs:
+                applied = apply_study_ops(root, ops)
+            self.assertEqual(len(logs.output), 2)
+            self.assertEqual(len(applied), 13)
+            self.assertEqual(sorted(path.stem for path in (base / 'reports').glob('*.md')),
+                             [f'2026-W{index:02d}' for index in range(2, 14)])
+            archive = read_archive(root)
+            self.assertEqual([item['week'] for item in archive['reports']],
+                             [f'2026-W{index:02d}' for index in range(13, 1, -1)])
+            self.assertEqual(archive['reports'][0]['markdown'], '# 周报 13\n\n内容 13\n')
+
+    def test_archive_defaults_tolerates_damaged_files_and_reports_errors(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            empty = read_archive(root)
+            self.assertEqual((empty['profile'], empty['plan'], empty['updatedAt']), ('', '', ''))
+            self.assertEqual(empty['progress'], {'week': '', 'streak': 0, 'tasks': [], 'mastery': {}})
+            self.assertEqual((empty['mistakes'], empty['reports']), ([], []))
+            self.assertEqual(empty['skill']['name'], 'study-coach')
+            base = archive_root(root)
+            base.mkdir(parents=True)
+            (base / 'profile.md').write_text('# 画像\n', encoding='utf-8')
+            (base / 'progress').mkdir()
+            (base / 'progress' / 'progress.json').write_text('{broken json', encoding='utf-8')
+            (base / 'mistakes').mkdir()
+            (base / 'mistakes' / 'mistakes.csv').write_text(
+                '\ufeffid,date,topic,question,my_answer,correct_answer,error_type,stage,next_review\n'
+                '001,2026-12-16,分配律,题,答,解,计算失误,1,2026-12-17\n'
+                'bad,row\n'
+                'oops,2026-12-16,缺列\n', encoding='utf-8')
+            (base / 'reports').mkdir()
+            (base / 'reports' / '2026-W50.md').write_text('周报 50', encoding='utf-8')
+            (base / 'reports' / 'notes.md').write_text('忽略', encoding='utf-8')
+            archive = read_archive(root)
+            self.assertEqual(archive['profile'], '# 画像\n')
+            self.assertEqual(archive['progress'], {'week': '', 'streak': 0, 'tasks': [], 'mastery': {}})
+            self.assertEqual(len(archive['mistakes']), 1)
+            self.assertEqual([item['week'] for item in archive['reports']], ['2026-W50'])
+            self.assertRegex(archive['updatedAt'], r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$')
+            # Read failures surface as a fixed, user-safe error; a missing skill is reported separately.
+            with patch.object(study, '_read_mistakes', side_effect=StudyError(ERR_READ)):
+                with self.assertRaises(StudyError) as caught:
+                    read_archive(root)
+            self.assertEqual(str(caught.exception), ERR_READ)
+            with patch.object(study, 'DEFAULT_SKILL_PATH', root / 'missing.md'):
+                with self.assertRaises(StudyError) as caught:
+                    read_archive(root)
+            self.assertEqual(str(caught.exception), ERR_SKILL)
+
+    def test_coach_prompt_contains_skill_protocol_and_archive_snapshot(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            prompt = build_coach_prompt(root)
+            self.assertIn('## 学习方法论 Skill（study-coach）', prompt)
+            self.assertIn('名称：study-coach', prompt)
+            self.assertIn('## 七步流程', prompt)
+            self.assertIn('隐藏的学习档案协议', prompt)
+            self.assertIn('FINEDU_STUDY: {"op": "..."}', prompt)
+            self.assertIn('## 当前学习档案（读取自工作区文件）', prompt)
+            for heading in ('### profile.md', '### plan/plan.md', '### progress/progress.json',
+                            '### mistakes/mistakes.csv', '### reports/（周报周次）'):
+                self.assertIn(heading, prompt)
+            self.assertIn('（尚无）', prompt)
+            apply_study_ops(root, [
+                {'op': 'profile', 'markdown': '# 画像\n目标：90 分'},
+                {'op': 'plan', 'markdown': '# 周计划\n周一：方程'},
+                {'op': 'progress', 'week': '2026-W51', 'streak': 2,
+                 'tasks': [{'date': '2026-12-16', 'topic': '方程', 'status': 'doing'}], 'mastery': {'方程': 0.6}},
+                {'op': 'mistake', 'entry': mistake_entry('001')},
+                {'op': 'report', 'week': '2026-W50', 'markdown': '# 周报 50'},
+            ])
+            prompt = build_coach_prompt(root)
+            for text in ('目标：90 分', '周一：方程', '2026-W51', '方程', '分配律', '展开 2(x − 3)',
+                         '我的作答: 2x − 3', '正确答案: 2x − 6', '错因: 计算失误', 'stage 1',
+                         '下次复习 2026-12-17', '2026-W50'):
+                self.assertIn(text, prompt)
+            # Oversized archive text is clipped at the documented limits.
+            apply_study_ops(root, [{'op': 'profile', 'markdown': '长' * 20_000}])
+            clipped = build_coach_prompt(root)
+            self.assertIn(TRUNCATED, clipped)
+            self.assertNotIn('长' * (PROMPT_PROFILE + 1), clipped)
+            # A broken skill or archive never blocks the coach: fixed fallback lines are used instead.
+            with patch.object(study, 'DEFAULT_SKILL_PATH', root / 'missing.md'):
+                broken = build_coach_prompt(root)
+            self.assertIn('（学习方法论暂时不可用；请按通用学习教练原则执行。）', broken)
+            with patch.object(study, '_read_archive_data', side_effect=OSError('disk gone')):
+                unreadable = build_coach_prompt(root)
+            self.assertIn('（无法读取学习档案）', unreadable)
+
+
+class StudyApiTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name)
+        self.calls = []
+        self.answers = []
+
+        async def provider(request):
+            if request.url.path == '/models':
+                return httpx.Response(200, json={'data': [{'id': 'mock'}]})
+            self.calls.append(json.loads(request.content))
+            text = self.answers.pop(0) if self.answers else '好的'
+            return httpx.Response(200, json={'choices': [{'finish_reason': 'stop',
+                                                          'message': {'content': text, 'reasoning_content': 'x'}}]})
+
+        api = create_app('test', Vault(self.root / 'test.dpapi'), httpx.MockTransport(provider),
+                         AccountStore(self.root / 'account.json'))
+        self.lifespan = api.router.lifespan_context(api)
+        await self.lifespan.__aenter__()
+        self.client = httpx.AsyncClient(base_url='http://test', transport=httpx.ASGITransport(app=api),
+                                        headers={'X-FinEdu-Session': 'test'})
+
+    async def asyncTearDown(self):
+        await self.client.aclose()
+        await self.lifespan.__aexit__(None, None, None)
+
+    async def login(self, name):
+        with patch.dict(os.environ, {SECRET_ENV: 'sk-unit-test-only'}):
+            response = await self.client.post('/auth/login?username=' + name,
+                                              content=dpapi(name.encode('utf-16-le'), decrypt=False))
+        self.client.headers['X-FinEdu-Auth'] = response.json()['token']
+        await self.client.get('/models')
+
+    async def run_job(self, mode, *, prompt='问题', answer=None):
+        if answer is not None:
+            self.answers.append(answer)
+        response = await self.client.post('/jobs', json=dict(mode=mode, prompt=prompt, model='mock', effort='none'))
+        self.assertEqual(response.status_code, 202, response.text)
+        path = '/jobs/' + response.json()['id']
+        for _ in range(250):
+            job = (await self.client.get(path)).json()
+            if job['state'] == 'completed':
+                return job
+            self.assertNotEqual(job['state'], 'failed', job)
+            await asyncio.sleep(.01)
+        self.fail('Job timeout')
+
+    async def test_coach_job_updates_archive_and_strips_markers(self):
+        await self.login('student')
+        marker = 'FINEDU_STUDY:'
+        answer = ('已建立画像并把第 1 题记入错题本，下次复习 2026-12-18。\n\n'
+                  + marker + json.dumps({'op': 'profile', 'markdown': '# 学习画像\n\n目标：期末 90 分'},
+                                        ensure_ascii=False) + '\n'
+                  + marker + json.dumps({'op': 'plan', 'markdown': '# 第 1 周计划\n\n- 12-17：分配律 3 题'},
+                                        ensure_ascii=False) + '\n'
+                  + marker + json.dumps({'op': 'progress', 'week': '2026-W51', 'streak': 1,
+                                         'tasks': [{'date': '2026-12-17', 'topic': '分配律', 'status': 'todo'}],
+                                         'mastery': {'分配律': 0.4}}, ensure_ascii=False) + '\n'
+                  + marker + json.dumps({'op': 'mistake', 'entry': mistake_entry('001',
+                                                                                 next_review='2026-12-18')},
+                                        ensure_ascii=False) + '\n'
+                  + marker + json.dumps({'op': 'review', 'id': '001', 'stage': 2,
+                                         'next_review': '2026-12-20'}, ensure_ascii=False))
+        job = await self.run_job('coach', prompt='【目标诊断】我想提高方程计算', answer=answer)
+        self.assertEqual(job['answer'], '已建立画像并把第 1 题记入错题本，下次复习 2026-12-18。')
+        self.assertNotIn('FINEDU_STUDY', json.dumps(job, ensure_ascii=False))
+        system = self.calls[-1]['messages'][0]['content']
+        self.assertIn('学习方法论 Skill（study-coach）', system)
+        self.assertIn('隐藏的学习档案协议', system)
+        self.assertIn('## 当前学习档案（读取自工作区文件）', system)
+        self.assertIn('这是多轮对话', system)
+        self.assertNotIn('学习记忆规则', system)
+        archive = (await self.client.get('/study/archive')).json()
+        self.assertEqual(archive['profile'], '# 学习画像\n\n目标：期末 90 分\n')
+        self.assertEqual(archive['plan'], '# 第 1 周计划\n\n- 12-17：分配律 3 题\n')
+        self.assertEqual(archive['progress'], {
+            'week': '2026-W51', 'streak': 1,
+            'tasks': [{'date': '2026-12-17', 'topic': '分配律', 'status': 'todo'}],
+            'mastery': {'分配律': 0.4}})
+        self.assertEqual(len(archive['mistakes']), 1)
+        mistake = archive['mistakes'][0]
+        self.assertEqual((mistake['id'], mistake['stage'], mistake['next_review']), ('001', 2, '2026-12-20'))
+        self.assertEqual(archive['reports'], [])
+        self.assertEqual(archive['skill']['name'], 'study-coach')
+        self.assertRegex(archive['updatedAt'], r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$')
+        # The archive lands on disk as real workspace files under workspaces/student/study-coach.
+        base = archive_root(self.root)
+        self.assertTrue((base / 'profile.md').is_file())
+        self.assertTrue((base / 'plan' / 'plan.md').is_file())
+        self.assertTrue((base / 'progress' / 'progress.json').is_file())
+        self.assertTrue((base / 'mistakes' / 'mistakes.csv').is_file())
+        # The next coach prompt is built from the updated archive.
+        await self.run_job('coach', prompt='【周计划】给我第一周计划', answer='继续。')
+        system = self.calls[-1]['messages'][0]['content']
+        self.assertIn('目标：期末 90 分', system)
+        self.assertIn('2026-W51', system)
+        self.assertIn('分配律', system)
+        self.assertIn('下次复习 2026-12-20', system)
+
+    async def test_coach_is_student_only_and_archive_never_leaks(self):
+        await self.login('teacher')
+        response = await self.client.get('/study/archive')
+        self.assertEqual((response.status_code, response.json()['detail']),
+                         (403, '仅学生账户可访问学习工作区。'))
+        response = await self.client.post('/jobs', json={'mode': 'coach', 'prompt': '诊断', 'model': 'mock',
+                                                         'effort': 'none'})
+        self.assertEqual((response.status_code, response.json()['detail']),
+                         (403, '仅学生账户可使用学习教练。'))
+        # Teacher's normal modes still work and never see the study-coach prompt.
+        job = await self.run_job('tutor', prompt='问题', answer='回答')
+        self.assertEqual(job['answer'], '回答')
+        self.assertNotIn('学习方法论 Skill（study-coach）', self.calls[-1]['messages'][0]['content'])
+        self.assertEqual(self.calls[-1]['messages'][-1]['content'], '问题')
+
+    async def test_non_coach_modes_strip_and_ignore_study_ops(self):
+        await self.login('student')
+        marker = 'FINEDU_STUDY:'
+        op = marker + json.dumps({'op': 'profile', 'markdown': '# 不该写入的画像'}, ensure_ascii=False)
+        for mode in ('tutor', 'lesson', 'quiz', 'review'):
+            before = (await self.client.get('/study/archive')).json()
+            if mode == 'review':
+                answer = ('批改完成。\nFINEDU_GRADE: {"score": 80, "topics": ["分配律"], "mistakes": []}\n' + op)
+            else:
+                answer = '正文回答。\n' + op
+            job = await self.run_job(mode, prompt='问题', answer=answer)
+            self.assertNotIn('FINEDU_STUDY', json.dumps(job, ensure_ascii=False))
+            self.assertNotIn('不该写入的画像', job['answer'])
+            self.assertIn('批改完成' if mode == 'review' else '正文回答', job['answer'])
+            after = (await self.client.get('/study/archive')).json()
+            self.assertEqual((after['profile'], after['plan']), (before['profile'], before['plan']))
+            system = self.calls[-1]['messages'][0]['content']
+            self.assertNotIn('学习方法论 Skill（study-coach）', system)
+            self.assertNotIn('隐藏的学习档案协议', system)
+
+    async def test_bad_ops_and_write_failures_never_break_the_job(self):
+        await self.login('student')
+        marker = 'FINEDU_STUDY:'
+        answer = ('正文。\n'
+                  + marker + '{bad json\n'
+                  + marker + json.dumps({'op': 'profile', 'markdown': ''}, ensure_ascii=False) + '\n'
+                  + marker + json.dumps({'op': 'hack', 'path': 'C:/x', 'markdown': 'x'}, ensure_ascii=False) + '\n'
+                  + marker + json.dumps({'op': 'mistake', 'entry': {'id': '001', 'date': 'bad'}},
+                                        ensure_ascii=False))
+        with self.assertLogs('backend.study', level='WARNING') as logs:
+            job = await self.run_job('coach', prompt='【目标诊断】', answer=answer)
+        self.assertEqual(len(logs.output), 3)
+        self.assertEqual((job['state'], job['answer']), ('completed', '正文。'))
+        archive = (await self.client.get('/study/archive')).json()
+        self.assertEqual((archive['profile'], archive['plan'], archive['mistakes']), ('', '', []))
+        # A failing archive write is swallowed: the answer and job state stay intact.
+        answer = '正文。\n' + marker + json.dumps({'op': 'profile', 'markdown': '# 画像'}, ensure_ascii=False)
+        with patch.object(agent_module, 'apply_study_ops', side_effect=OSError('disk gone')):
+            job = await self.run_job('coach', prompt='【目标诊断】', answer=answer)
+        self.assertEqual((job['state'], job['answer']), ('completed', '正文。'))
+        # A broken coach prompt builder degrades to the base coach role without failing the job.
+        with patch.object(agent_module, 'build_coach_prompt', side_effect=OSError('disk gone')):
+            job = await self.run_job('coach', prompt='【目标诊断】', answer='先做五道题。')
+        self.assertEqual((job['state'], job['answer']), ('completed', '先做五道题。'))
+        system = self.calls[-1]['messages'][0]['content']
+        self.assertNotIn('学习方法论 Skill（study-coach）', system)
+        self.assertIn('学习教练', system)
+        # Archive read failure maps to 503 with a fixed message.
+        with patch.object(api_module, 'read_archive', side_effect=StudyError(ERR_READ)):
+            response = await self.client.get('/study/archive')
+        self.assertEqual((response.status_code, response.json()['detail']),
+                         (503, '无法读取学习档案，请检查本地数据。'))

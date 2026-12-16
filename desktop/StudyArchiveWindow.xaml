@@ -1,0 +1,163 @@
+<Window x:Class="FinEduApp.StudyArchiveWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:FinEduApp"
+        Title="学习档案"
+        Width="920" Height="660" MinWidth="800" MinHeight="560"
+        WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
+        FontFamily="Microsoft YaHei UI" FontSize="14"
+        Foreground="{StaticResource Ink}" Background="#F3F6F6"
+        AutomationProperties.Name="学习档案">
+    <WindowChrome.WindowChrome>
+        <WindowChrome CaptionHeight="40" ResizeBorderThickness="0" GlassFrameThickness="1" UseAeroCaptionButtons="False"/>
+    </WindowChrome.WindowChrome>
+    <Window.Resources>
+        <Style x:Key="NavButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="HorizontalContentAlignment" Value="Left"/>
+            <Setter Property="Padding" Value="12,8"/>
+            <Setter Property="Margin" Value="0,0,0,3"/>
+            <Setter Property="FontSize" Value="13.5"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Foreground" Value="{StaticResource Ink}"/>
+        </Style>
+        <Style x:Key="SectionTitle" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Foreground" Value="{StaticResource Teal}"/>
+            <Setter Property="Margin" Value="0,18,0,7"/>
+        </Style>
+        <Style x:Key="Hint" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="12.5"/>
+            <Setter Property="Foreground" Value="{StaticResource Muted}"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="LineHeight" Value="20"/>
+        </Style>
+    </Window.Resources>
+    <DockPanel>
+        <DockPanel DockPanel.Dock="Top" Height="40" Background="#F3F6F6">
+            <local:CaptionButtons DockPanel.Dock="Right"/>
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="16,0,0,0">
+                <TextBlock Text="学习档案" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                <TextBlock Text="  ·  由学习教练在对话中自动读写，保存在本机工作区" FontSize="12" Foreground="{StaticResource Muted}" VerticalAlignment="Center"/>
+            </StackPanel>
+        </DockPanel>
+        <Border DockPanel.Dock="Bottom" Background="White" BorderBrush="{StaticResource Line}" BorderThickness="0,1,0,0" Padding="18,10">
+            <DockPanel LastChildFill="True">
+                <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="14,0,0,0">
+                    <Button x:Name="OpenFolderButton" Content="打开档案文件夹" Click="OpenFolderClick" FontSize="12" Padding="12,6"
+                            Margin="0,0,8,0" AutomationProperties.Name="打开档案文件夹" AutomationProperties.AutomationId="StudyArchiveOpenFolder"/>
+                    <Button x:Name="RefreshButton" Content="刷新" Click="RefreshClick" FontSize="12" Padding="12,6"
+                            Margin="0,0,8,0" AutomationProperties.Name="刷新" AutomationProperties.AutomationId="StudyArchiveRefresh"/>
+                    <Button x:Name="CloseButton" Style="{StaticResource Primary}" Content="关闭" Click="CloseClick" FontSize="12" Padding="14,6"
+                            AutomationProperties.Name="关闭学习档案" AutomationProperties.AutomationId="StudyArchiveClose"/>
+                </StackPanel>
+                <TextBlock x:Name="ArchiveStatus" VerticalAlignment="Center" FontSize="12" Foreground="{StaticResource Muted}"
+                           TextWrapping="Wrap" AutomationProperties.AutomationId="ArchiveStatus"/>
+            </DockPanel>
+        </Border>
+        <Grid Margin="16,10,16,14">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="158"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <Border Grid.Column="0" Background="White" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="12"
+                    Padding="8,8,8,12" Margin="0,0,10,0">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                    <StackPanel>
+                        <TextBlock Text="档案目录" FontSize="11.5" Foreground="{StaticResource Muted}" Margin="12,4,0,6"/>
+                        <Button x:Name="TabSkill" Style="{StaticResource NavButton}" Content="学习方法论" Click="TabClick" Tag="skill"
+                                AutomationProperties.Name="学习方法论" AutomationProperties.AutomationId="ArchiveTab_skill"/>
+                        <Button x:Name="TabProfile" Style="{StaticResource NavButton}" Content="学习者画像" Click="TabClick" Tag="profile"
+                                AutomationProperties.Name="学习者画像" AutomationProperties.AutomationId="ArchiveTab_profile"/>
+                        <Button x:Name="TabPlan" Style="{StaticResource NavButton}" Content="周计划" Click="TabClick" Tag="plan"
+                                AutomationProperties.Name="周计划" AutomationProperties.AutomationId="ArchiveTab_plan"/>
+                        <Button x:Name="TabProgress" Style="{StaticResource NavButton}" Content="进度" Click="TabClick" Tag="progress"
+                                AutomationProperties.Name="进度" AutomationProperties.AutomationId="ArchiveTab_progress"/>
+                        <Button x:Name="TabMistakes" Style="{StaticResource NavButton}" Content="错题本" Click="TabClick" Tag="mistakes"
+                                AutomationProperties.Name="错题本" AutomationProperties.AutomationId="ArchiveTab_mistakes"/>
+                        <Button x:Name="TabReports" Style="{StaticResource NavButton}" Content="周报" Click="TabClick" Tag="reports"
+                                AutomationProperties.Name="周报" AutomationProperties.AutomationId="ArchiveTab_reports"/>
+                        <Border Height="1" Background="{StaticResource Line}" Margin="10,10,10,10"/>
+                        <TextBlock Style="{StaticResource Hint}" Margin="12,0,8,0"
+                                   Text="档案就是工作区里的真实文件：画像、周计划、进度、错题本与周报，由学习教练在学习过程中自动写入。"/>
+                    </StackPanel>
+                </ScrollViewer>
+            </Border>
+            <Border Grid.Column="1" Background="White" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="12">
+                <Grid>
+                    <ScrollViewer x:Name="ContentScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                                  Visibility="Collapsed">
+                        <StackPanel x:Name="ContentPanel" Margin="24,18,24,24">
+                            <StackPanel x:Name="SkillPage" Visibility="Collapsed">
+                                <TextBlock Text="学习方法论" FontSize="21" FontWeight="Bold"/>
+                                <TextBlock Style="{StaticResource Hint}" Margin="0,6,0,0"
+                                           Text="学习教练遵循的学习闭环、提问策略与批改标准，来自内置 Skill「study-coach」。"/>
+                                <local:MarkdownView x:Name="SkillBody" FontSize="14" Margin="0,10,0,0"/>
+                            </StackPanel>
+                            <StackPanel x:Name="ProfilePage" Visibility="Collapsed">
+                                <TextBlock Text="学习者画像" FontSize="21" FontWeight="Bold"/>
+                                <TextBlock Style="{StaticResource Hint}" Margin="0,6,0,0"
+                                           Text="由目标诊断与日常批改沉淀：学习目标、可用时间、基线分、掌握度与学习偏好。"/>
+                                <local:MarkdownView x:Name="ProfileBody" FontSize="14" Margin="0,10,0,0"/>
+                                <TextBlock x:Name="ProfileEmpty" Style="{StaticResource Hint}" FontSize="14" Margin="0,20,0,0"
+                                           Visibility="Collapsed" Text="还没有学习者画像；和教练完成一次目标诊断后会自动生成。"/>
+                            </StackPanel>
+                            <StackPanel x:Name="PlanPage" Visibility="Collapsed">
+                                <TextBlock Text="周计划" FontSize="21" FontWeight="Bold"/>
+                                <TextBlock Style="{StaticResource Hint}" Margin="0,6,0,0"
+                                           Text="把目标拆成一周可执行的任务；由学习教练在你确认计划后写入。"/>
+                                <local:MarkdownView x:Name="PlanBody" FontSize="14" Margin="0,10,0,0"/>
+                                <TextBlock x:Name="PlanEmpty" Style="{StaticResource Hint}" FontSize="14" Margin="0,20,0,0"
+                                           Visibility="Collapsed" Text="还没有周计划；在「学习教练」里生成并确认周计划后会自动写入。"/>
+                            </StackPanel>
+                            <StackPanel x:Name="ProgressPage" Visibility="Collapsed">
+                                <TextBlock Text="进度" FontSize="21" FontWeight="Bold"/>
+                                <TextBlock x:Name="ProgressSummary" Style="{StaticResource Hint}" FontSize="13.5" Margin="0,8,0,0"
+                                           Foreground="{StaticResource Ink}"/>
+                                <TextBlock x:Name="ProgressEmpty" Style="{StaticResource Hint}" FontSize="14" Margin="0,20,0,0"
+                                           Visibility="Collapsed" Text="还没有学习进度记录；完成今日任务或主动回忆后会自动更新。"/>
+                                <StackPanel x:Name="ProgressBody">
+                                    <TextBlock Text="本周任务" Style="{StaticResource SectionTitle}"/>
+                                    <ItemsControl x:Name="ProgressTasks"/>
+                                    <TextBlock Text="掌握度" Style="{StaticResource SectionTitle}"/>
+                                    <ItemsControl x:Name="MasteryList"/>
+                                </StackPanel>
+                            </StackPanel>
+                            <StackPanel x:Name="MistakesPage" Visibility="Collapsed">
+                                <TextBlock Text="错题本" FontSize="21" FontWeight="Bold"/>
+                                <TextBlock x:Name="MistakesSummary" Style="{StaticResource Hint}" FontSize="13.5" Margin="0,8,0,0"
+                                           Foreground="{StaticResource Ink}"/>
+                                <TextBlock x:Name="MistakesEmpty" Style="{StaticResource Hint}" FontSize="14" Margin="0,20,0,0"
+                                           Visibility="Collapsed" Text="错题本还是空的；批改作业或练习后，错题会按复习排期记在这里。"/>
+                                <ItemsControl x:Name="MistakeList" Margin="0,8,0,0"/>
+                            </StackPanel>
+                            <StackPanel x:Name="ReportsPage" Visibility="Collapsed">
+                                <TextBlock Text="周报" FontSize="21" FontWeight="Bold"/>
+                                <TextBlock Style="{StaticResource Hint}" Margin="0,6,0,0"
+                                           Text="每周复盘后生成；可应用内查看，也可导出 Word 保存到档案的 reports 文件夹。"/>
+                                <TextBlock x:Name="ReportsEmpty" Style="{StaticResource Hint}" FontSize="14" Margin="0,20,0,0"
+                                           Visibility="Collapsed" Text="还没有周报；在「学习教练」里完成一次周复盘后，周报会出现在这里。"/>
+                                <ItemsControl x:Name="ReportList" Margin="0,10,0,0"/>
+                            </StackPanel>
+                        </StackPanel>
+                    </ScrollViewer>
+                    <StackPanel x:Name="LoadingPanel" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="30">
+                        <TextBlock Text="正在读取学习档案…" FontSize="16" FontWeight="SemiBold" HorizontalAlignment="Center"/>
+                        <TextBlock Style="{StaticResource Hint}" Margin="0,8,0,0" TextAlignment="Center"
+                                   Text="正在从本机工作区读取画像、计划、进度、错题与周报。"/>
+                    </StackPanel>
+                    <StackPanel x:Name="ErrorPanel" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="30"
+                                Visibility="Collapsed">
+                        <TextBlock Text="无法读取学习档案，请稍后重试。" FontSize="16" FontWeight="SemiBold" HorizontalAlignment="Center"
+                                   Foreground="#B4432F"/>
+                        <TextBlock x:Name="ArchiveErrorDetail" Style="{StaticResource Hint}" Margin="0,8,0,0" TextAlignment="Center"/>
+                        <Button x:Name="RetryButton" Content="重试" Click="RetryClick" Style="{StaticResource Primary}" FontSize="12"
+                                Padding="18,7" Margin="0,14,0,0" HorizontalAlignment="Center"
+                                AutomationProperties.Name="重试" AutomationProperties.AutomationId="ArchiveRetry"/>
+                    </StackPanel>
+                </Grid>
+            </Border>
+        </Grid>
+    </DockPanel>
+</Window>

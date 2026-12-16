@@ -15,6 +15,7 @@ from .accounts import (AccountStore, Auth, InvalidPassword, Locked, Unavailable,
                        derive_secret_entropy, parse_password)
 from .agent import AgentError, Generation, Model, Scheduler, list_models
 from .memory import KIND_LABELS, KINDS, MemoryClient, MemoryFailure, MemoryMCPServer, StorageFailure
+from .study import StudyError, read_archive
 from .vault import Vault, dpapi, valid_key
 from .workspace import STORAGE_ERRORS, Workspace
 
@@ -32,7 +33,7 @@ class HistoryMessage(BaseModel):
 
 
 class Submission(BaseModel):
-    mode: Literal['tutor', 'lesson', 'quiz', 'review']
+    mode: Literal['tutor', 'lesson', 'quiz', 'review', 'coach']
     prompt: str = Field(min_length=1, max_length=8000)
     model: str = Field(min_length=1, max_length=128)
     effort: str = Field(min_length=1, max_length=128)
@@ -291,12 +292,22 @@ def create_app(token: str, vault: Vault, transport=None,
                 raise HTTPException(404, message) from None
             raise HTTPException(422, message) from None
 
+    @api.get('/study/archive')
+    async def study_archive(request: Request):
+        store = student_workspace(request)
+        try:
+            return await asyncio.to_thread(read_archive, store.root)
+        except (StudyError,) + STORAGE_ERRORS:
+            raise HTTPException(503, '无法读取学习档案，请检查本地数据。') from None
+
     @api.post('/jobs', status_code=202)
     async def submit(request: Request, data: Submission):
         async with credential_lock:
             owner = auth.username(bearer(request))
             if not owner:
                 raise HTTPException(401, '请先登录。')
+            if data.mode == 'coach' and owner != 'student':
+                raise HTTPException(403, '仅学生账户可使用学习教练。')
             if not key:
                 raise HTTPException(409, '请先配置 DeepSeek 密钥。')
             model = catalog.get(data.model)

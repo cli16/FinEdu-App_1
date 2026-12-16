@@ -4,9 +4,32 @@ param([switch]$UpdatePreviews, [switch]$StudyPreview, [string]$EvidenceDir)
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+if (-not ('FinEduUiAsync' -as [type])) {
+    # UIA Invoke on a button whose handler opens a modal dialog (学习档案 / 周报查看) blocks until the
+    # dialog closes. Invoke on a background thread so the script keeps driving the modal UI.
+    Add-Type -TypeDefinition @'
+using System;
+using System.Threading;
+using System.Windows.Automation;
+public static class FinEduUiAsync {
+    public static void Invoke(object pattern) {
+        var thread = new Thread(delegate() {
+            try { ((InvokePattern)pattern).Invoke(); }
+            catch { }
+        });
+        thread.IsBackground = true;
+        thread.Start();
+    }
+}
+'@ -ReferencedAssemblies ([System.Windows.Automation.AutomationElement].Assembly.Location), ([System.Windows.Automation.ControlType].Assembly.Location)
+}
 $repo = Split-Path $PSScriptRoot
 $exe = Join-Path $repo 'desktop\bin\Release\net8.0-windows\FinEduApp.exe'
-if (Get-Process FinEduApp -ErrorAction SilentlyContinue) { throw 'Close FinEdu before testing.' }
+# Only a FinEduApp running from THIS checkout's build output conflicts with the test (another reviewer's
+# isolated copy under %TEMP% is a separate app instance); a user's regular FinEdu from this bin must be closed.
+$repoBin = (Join-Path $repo 'desktop\bin').TrimEnd('\') + '\'
+$running = @(Get-Process FinEduApp -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($repoBin, [System.StringComparison]::OrdinalIgnoreCase) })
+if ($running.Count -gt 0) { throw 'Close FinEdu before testing.' }
 $data = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ("FinEdu-login-" + [guid]::NewGuid()))
 if ($EvidenceDir) {
     $EvidenceDir = [IO.Path]::GetFullPath($EvidenceDir)
@@ -100,7 +123,7 @@ function Assert-Exit {
     }
 }
 
-function Save-Shot($path) {
+function Save-Shot($path, $target = $null) {
     if (!('FinEduPreview' -as [type])) {
         Add-Type -AssemblyName System.Drawing
         Add-Type -TypeDefinition @'
@@ -113,13 +136,14 @@ public class FinEduPreview {
 '@ -ReferencedAssemblies System.Drawing
     }
     Start-Sleep -Milliseconds 400
+    $window = if ($target) { $target.Current.NativeWindowHandle } else { $root.Current.NativeWindowHandle }
     $bounds = [Drawing.Rectangle]::Empty
-    if (![FinEduPreview]::GetClientRect($root.Current.NativeWindowHandle, [ref]$bounds)) { throw 'No bounds.' }
+    if (![FinEduPreview]::GetClientRect($window, [ref]$bounds)) { throw 'No bounds.' }
     $image = [Drawing.Bitmap]::new($bounds.Width, $bounds.Height)
     $graphics = [Drawing.Graphics]::FromImage($image)
     $dc = $graphics.GetHdc()
     try {
-        if (![FinEduPreview]::PrintWindow($root.Current.NativeWindowHandle, $dc, 2)) { throw 'Capture failed.' }
+        if (![FinEduPreview]::PrintWindow($window, $dc, 2)) { throw 'Capture failed.' }
     } finally {
         $graphics.ReleaseHdc($dc)
         $graphics.Dispose()
@@ -129,7 +153,7 @@ public class FinEduPreview {
 }
 
 function Save-Preview($name) {
-    if (!$UpdatePreviews -and !($StudyPreview -and $name -match 'FinEdu-(student|workspace)\.png$')) { return }
+    if (!$UpdatePreviews -and !($StudyPreview -and $name -match 'FinEdu-(student|workspace|coach)\.png$')) { return }
     Save-Shot (Join-Path $repo $name)
 }
 
@@ -137,6 +161,12 @@ function Save-Evidence($name) {
     if (!$EvidenceDir) { return }
     Start-Sleep -Milliseconds 150
     Save-Shot (Join-Path $EvidenceDir $name)
+}
+
+function Save-EvidenceWindow($name, $window) {
+    if (!$EvidenceDir) { return }
+    Start-Sleep -Milliseconds 150
+    Save-Shot (Join-Path $EvidenceDir $name) $window
 }
 
 function Is-Shown($id) {
@@ -179,6 +209,139 @@ function Assert-VisibleTextLike($pattern, $message) {
     throw $message
 }
 
+function Get-AppWindows {
+    # Owned modal windows (学习档案, 周报 · …) are descendants of the main window in this WPF app's
+    # UIA tree, not root children — search the desktop subtree for every Window of our process.
+    $filter = [AndCondition]::new(
+        [PropertyCondition]::new([AutomationElement]::ProcessIdProperty, $app.Id),
+        [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::Window))
+    return @([AutomationElement]::RootElement.FindAll([TreeScope]::Descendants, $filter))
+}
+
+function Wait-AppWindow([string]$pattern, $message) {
+    $deadline = [DateTime]::UtcNow.AddSeconds(25)
+    do {
+        if ($app.HasExited) { throw "Unexpected exit: $message" }
+        try {
+            foreach ($window in Get-AppWindows) {
+                if ($window.Current.Name -like $pattern -and $window.Current.BoundingRectangle.Width -gt 0) { return $window }
+            }
+        } catch [ElementNotAvailableException] { }
+        Start-Sleep -Milliseconds 100
+    } while ([DateTime]::UtcNow -lt $deadline)
+    throw "Timeout: $message"
+}
+
+function Wait-AppWindowGone([string]$pattern, $message) {
+    $deadline = [DateTime]::UtcNow.AddSeconds(10)
+    do {
+        try {
+            $open = @(Get-AppWindows | Where-Object { $_.Current.Name -like $pattern -and $_.Current.BoundingRectangle.Width -gt 0 })
+            if ($open.Count -eq 0) { return }
+        } catch [ElementNotAvailableException] { }
+        Start-Sleep -Milliseconds 100
+    } while ([DateTime]::UtcNow -lt $deadline)
+    throw "Timeout: $message"
+}
+
+function Find-WindowControl($window, [string]$id) {
+    $condition = [PropertyCondition]::new([AutomationElement]::AutomationIdProperty, $id)
+    $window.FindFirst([TreeScope]::Descendants, $condition)
+}
+
+function Click-Window($window, [string]$id) {
+    $control = Find-WindowControl $window $id
+    if (!$control) { throw "Missing window control: $id" }
+    $control.GetCurrentPattern([InvokePattern]::Pattern).Invoke()
+}
+
+function Click-Async($id) {
+    $control = Find-Control $id
+    if (!$control) { throw "Missing control: $id" }
+    [FinEduUiAsync]::Invoke($control.GetCurrentPattern([InvokePattern]::Pattern))
+}
+
+function Click-WindowAsync($window, [string]$id) {
+    $control = Find-WindowControl $window $id
+    if (!$control) { throw "Missing window control: $id" }
+    [FinEduUiAsync]::Invoke($control.GetCurrentPattern([InvokePattern]::Pattern))
+}
+
+function Wait-WindowControl($window, [string]$id, $message) {
+    $deadline = [DateTime]::UtcNow.AddSeconds(15)
+    do {
+        try {
+            $control = Find-WindowControl $window $id
+            if ($control) {
+                $rect = $control.Current.BoundingRectangle
+                if ($rect.Width -gt 0 -and $rect.Height -gt 0 -and !$control.Current.IsOffscreen) { return $control }
+            }
+        } catch [ElementNotAvailableException] { }
+        Start-Sleep -Milliseconds 100
+    } while ([DateTime]::UtcNow -lt $deadline)
+    throw "Timeout: $message"
+}
+
+# MarkdownView (UserControl → FlowDocumentScrollViewer) is exposed to UIA as ONE Custom element whose
+# Name is the whole raw markdown document; regular TextBlocks are Text elements. Archive/report bodies
+# are MarkdownView, so window text helpers scan EVERY descendant's Name and keep only elements that
+# are actually laid out on screen (a collapsed page has zero-size / offscreen elements).
+function Find-WindowText($window, [string]$name) {
+    try {
+        foreach ($element in $window.FindAll([TreeScope]::Descendants, [Condition]::TrueCondition)) {
+            if ($element.Current.Name -ne $name) { continue }
+            $rect = $element.Current.BoundingRectangle
+            if ($rect.Width -gt 0 -and $rect.Height -gt 0 -and !$element.Current.IsOffscreen) { return $element }
+        }
+    } catch [ElementNotAvailableException] { }
+}
+
+function Assert-WindowTextLike($window, [string]$pattern, [string]$message) {
+    $deadline = [DateTime]::UtcNow.AddSeconds(12)
+    do {
+        $found = $false
+        try {
+            foreach ($element in $window.FindAll([TreeScope]::Descendants, [Condition]::TrueCondition)) {
+                $name = $element.Current.Name
+                if (!$name -or $name -notlike $pattern) { continue }
+                $rect = $element.Current.BoundingRectangle
+                if ($rect.Width -gt 0 -and $rect.Height -gt 0 -and !$element.Current.IsOffscreen) { $found = $true; break }
+            }
+        } catch [ElementNotAvailableException] { }
+        if ($found) { return }
+        Start-Sleep -Milliseconds 100
+    } while ([DateTime]::UtcNow -lt $deadline)
+    throw $message
+}
+
+function Assert-WindowTextEquals($window, [string]$name, [string]$message) {
+    $deadline = [DateTime]::UtcNow.AddSeconds(12)
+    do {
+        $found = $false
+        try {
+            foreach ($element in $window.FindAll([TreeScope]::Descendants, [Condition]::TrueCondition)) {
+                if ($element.Current.Name -ne $name) { continue }
+                $rect = $element.Current.BoundingRectangle
+                if ($rect.Width -gt 0 -and $rect.Height -gt 0 -and !$element.Current.IsOffscreen) { $found = $true; break }
+            }
+        } catch [ElementNotAvailableException] { }
+        if ($found) { return }
+        Start-Sleep -Milliseconds 100
+    } while ([DateTime]::UtcNow -lt $deadline)
+    throw $message
+}
+
+function Assert-WindowTextAbsent($window, [string]$pattern, [string]$message) {
+    try {
+        foreach ($element in $window.FindAll([TreeScope]::Descendants, [Condition]::TrueCondition)) {
+            $name = $element.Current.Name
+            if (!$name -or $name -notlike $pattern) { continue }
+            $rect = $element.Current.BoundingRectangle
+            if ($rect.Width -gt 0 -and $rect.Height -gt 0 -and !$element.Current.IsOffscreen) { throw $message }
+        }
+    } catch [ElementNotAvailableException] { }
+}
+
 function Get-ComboSelection($id) {
     $combo = Find-Control $id
     $selected = $combo.GetCurrentPattern([SelectionPattern]::Pattern).Current.GetSelection()
@@ -210,6 +373,34 @@ function Select-Combo($id, $itemName) {
     try { $item.GetCurrentPattern([SelectionItemPattern]::Pattern).Select() }
     finally { try { if ($expand.Current.ExpandCollapseState -eq [ExpandCollapseState]::Expanded) { $expand.Collapse() } } catch { } }
     $null = Wait-For { (Get-ComboSelection $id) -eq $itemName } "combo selection: $itemName"
+}
+
+function Assert-ReportDocx([string]$path) {
+    if (!(Test-Path -LiteralPath $path)) { throw "Exported report docx missing: $path" }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip = [IO.Compression.ZipFile]::OpenRead($path)
+    try {
+        $names = @($zip.Entries | ForEach-Object { $_.FullName })
+        if ($names -notcontains 'word/document.xml') { throw 'Exported report docx has no word/document.xml.' }
+        $texts = @{}
+        foreach ($name in $names) {
+            if ($name -like 'word/document.xml' -or $name -like 'word/header*.xml' -or $name -like 'word/footer*.xml') {
+                $reader = [IO.StreamReader]::new($zip.GetEntry($name).Open(), [Text.Encoding]::UTF8)
+                try { $texts[$name] = $reader.ReadToEnd() } finally { $reader.Dispose() }
+            }
+        }
+    } finally { $zip.Dispose() }
+    $doc = $texts['word/document.xml']
+    $all = ($texts.Values -join "`n")
+    foreach ($needle in '2026-W51 学习周报','完成率','正确率','薄弱点','错题回顾','下周建议') {
+        if ($doc -notlike "*$needle*") { throw "Exported report docx is missing text: $needle" }
+    }
+    if ($doc -notlike '*<w:tbl>*' -and $doc -notlike '*<w:tbl *') { throw 'Exported report docx has no table.' }
+    if ($doc -notlike '*<m:oMath*') { throw 'Exported report docx has no OMML formula.' }
+    foreach ($forbidden in '练习卷','姓名','班级','日期') {
+        if ($all -like "*$forbidden*") { throw "Exported report docx still contains worksheet wording: $forbidden" }
+    }
+    return @{ Entries = $names; Length = (Get-Item -LiteralPath $path).Length }
 }
 
 try {
@@ -281,10 +472,44 @@ try {
     $null = Wait-For { Find-Control Password } 'switch login'
     Sign-In student student
     $null = Wait-For { (Find-Control Account).Current.Name -eq '已登录：student' } 'student session'
-    $studentModes = Assert-Modes @('知识答疑','练习生成','作业点评')
+    $studentModes = Assert-Modes @('知识答疑','练习生成','作业点评','学习教练')
     if (!$studentModes[0].GetCurrentPattern([SelectionItemPattern]::Pattern).Current.IsSelected -or
         (Find-Control Prompt).GetCurrentPattern([ValuePattern]::Pattern).Current.Value) { throw 'Lesson draft still active.' }
     Save-Preview 'FinEdu-student.png'
+
+    # Learning coach: fifth mode, student only — welcome, example chips and archive entry.
+    $studentModes[3].GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
+    $null = Wait-For {
+        (Is-Shown CoachWelcomeTitle) -and
+        (Is-Shown StudyArchiveButton) -and
+        (Find-Control Hint).Current.Name -eq '和教练说你的学习目标，或粘贴你的作答…' -and
+        (Find-VisibleText '今天想怎么学？') -and
+        (Find-VisibleText '告诉教练你的学习目标，或从下面的示例开始') -and
+        (Find-VisibleByName '开始目标诊断')
+    } 'coach mode'
+    if (!(Find-VisibleText '七步学习闭环：目标诊断 → 周计划 → 每日学习 → 主动回忆 → 批改归档 → 间隔复习 → 周复盘')) {
+        throw 'Coach welcome subtitle missing.'
+    }
+    if ((Find-Control EmptyText).Current.Name -ne '告诉教练你的学习目标，或从下面的示例开始') { throw 'Unexpected coach empty text.' }
+    foreach ($label in '开始目标诊断','生成周计划','今日学习卡','主动回忆','帮我批改','周复盘') {
+        if (!(Find-VisibleByName $label)) { throw "Missing coach example: $label" }
+    }
+    if ((Find-Control Run).Current.Name -ne '发送问题') { throw 'Coach composer is not a conversation composer.' }
+    $chip = Find-VisibleByName '开始目标诊断'
+    $chip.GetCurrentPattern([InvokePattern]::Pattern).Invoke()
+    $null = Wait-For { (Find-Control Prompt).GetCurrentPattern([ValuePattern]::Pattern).Current.Value -like '【目标诊断】*' } 'coach example fills prompt'
+    (Find-Control Prompt).GetCurrentPattern([ValuePattern]::Pattern).SetValue('')
+    $null = Wait-For { (Find-Control Hint).Current.Name -eq '和教练说你的学习目标，或粘贴你的作答…' } 'coach hint restored'
+
+    # Back to the tutor conversation before opening the workspace (this session has no fixture yet).
+    $studentModes[0].GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
+    $null = Wait-For {
+        (Find-VisibleText '今天想弄懂什么？') -and
+        (Find-VisibleText '直接提问，或从下面的例子开始') -and
+        !(Is-Shown StudyArchiveButton) -and
+        (Find-VisibleByName '单利和复利有什么区别？')
+    } 'tutor mode restored after coach'
+
     Click StudyButton
     $null = Wait-For { (Find-Control StudyCount).Current.Name -eq '共 0 次成绩' } 'empty student workspace'
     $null = Wait-For {
@@ -331,6 +556,127 @@ try {
     Sign-In student student
     $root = Wait-For { $w = Get-Root; if ($w.Current.Name -and $w.Current.Name -ne 'FinEdu 账户登录') { $w } } 'student main'
     $null = Wait-For { (Find-Control StudyPreview).Current.Name -like '*分配律*' } 'persistent report preview'
+    # Learning coach in the seeded workspace: welcome, example chips, archive entry and preview.
+    $studentModes = Assert-Modes @('知识答疑','练习生成','作业点评','学习教练')
+    $studentModes[3].GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
+    $null = Wait-For {
+        (Is-Shown CoachWelcomeTitle) -and
+        (Is-Shown StudyArchiveButton) -and
+        (Find-Control Hint).Current.Name -eq '和教练说你的学习目标，或粘贴你的作答…' -and
+        (Find-VisibleText '今天想怎么学？') -and
+        (Find-VisibleText '告诉教练你的学习目标，或从下面的示例开始') -and
+        (Find-VisibleByName '开始目标诊断')
+    } 'coach mode with seeded archive'
+    if (!(Find-VisibleText '七步学习闭环：目标诊断 → 周计划 → 每日学习 → 主动回忆 → 批改归档 → 间隔复习 → 周复盘')) { throw 'Coach welcome subtitle missing.' }
+    if ((Find-Control EmptyText).Current.Name -ne '告诉教练你的学习目标，或从下面的示例开始') { throw 'Unexpected coach empty text.' }
+    foreach ($label in '开始目标诊断','生成周计划','今日学习卡','主动回忆','帮我批改','周复盘') {
+        if (!(Find-VisibleByName $label)) { throw "Missing coach example: $label" }
+    }
+    if ((Find-Control Run).Current.Name -ne '发送问题') { throw 'Coach composer is not a conversation composer.' }
+    Save-Preview 'FinEdu-coach.png'
+    Save-Evidence '05-coach-welcome.png'
+
+    # Learning archive: default tab (reports when a weekly report exists), six tabs, report view, Word export.
+    Click-Async StudyArchiveButton
+    $archive = Wait-AppWindow '学习档案' 'study archive window'
+    $null = Wait-WindowControl $archive 'ArchiveReportView_2026-W51' 'archive default reports tab'
+    if (!(Find-WindowControl $archive 'ArchiveTab_reports')) { throw 'Missing archive tab: reports.' }
+    if ((Find-WindowText $archive '2026-W51 学习周报') -eq $null) { throw 'Archive report row title missing.' }
+    Assert-WindowTextAbsent $archive '*基线分*' 'Profile rendered on the default reports tab.'
+    Save-EvidenceWindow '06-archive-reports-default.png' $archive
+
+    Click-Window $archive 'ArchiveTab_skill'
+    Assert-WindowTextLike $archive '*学习闭环教练*' 'Skill body missing.'
+    Assert-WindowTextLike $archive '*批改 Rubric*' 'Skill body rubric missing.'
+    Assert-WindowTextLike $archive '*文件更新规则*' 'Skill body update rules missing.'
+    Start-Sleep -Milliseconds 250
+    Save-EvidenceWindow '07-archive-skill.png' $archive
+
+    Click-Window $archive 'ArchiveTab_profile'
+    Assert-WindowTextLike $archive '*提高初二数学成绩*' 'Profile markdown missing.'
+    Assert-WindowTextLike $archive '*基线分：62 分*' 'Profile baseline missing.'
+    Start-Sleep -Milliseconds 250
+    Save-EvidenceWindow '08-archive-profile.png' $archive
+
+    Click-Window $archive 'ArchiveTab_plan'
+    Assert-WindowTextLike $archive '*2026-W51 周计划*' 'Plan markdown missing.'
+    Assert-WindowTextLike $archive '*分配律专项练习*' 'Plan task missing.'
+    Start-Sleep -Milliseconds 250
+    Save-EvidenceWindow '09-archive-plan.png' $archive
+
+    Click-Window $archive 'ArchiveTab_progress'
+    Assert-WindowTextEquals $archive '本周 2026-W51  ·  连续学习 4 天  ·  本周任务 2 项（已完成 1 项）' 'Progress summary mismatch.'
+    Assert-WindowTextLike $archive '*分配律专项练习*' 'Progress task missing.'
+    Assert-WindowTextLike $archive '*一元一次方程错题重做*' 'Progress doing task missing.'
+    Assert-WindowTextLike $archive '*已完成*' 'Progress done status missing.'
+    Assert-WindowTextLike $archive '*进行中*' 'Progress doing status missing.'
+    Assert-WindowTextLike $archive '*80 分*' 'Progress score missing.'
+    Assert-WindowTextLike $archive '*62%*' 'Mastery 62% missing.'
+    Assert-WindowTextLike $archive '*78%*' 'Mastery 78% missing.'
+    Start-Sleep -Milliseconds 250
+    Save-EvidenceWindow '10-archive-progress.png' $archive
+
+    Click-Window $archive 'ArchiveTab_mistakes'
+    Assert-WindowTextLike $archive '*解不等式：2(x − 3) > 4*' 'Mistake question missing.'
+    Assert-WindowTextLike $archive '*错题 001*' 'Mistake id missing.'
+    Assert-WindowTextLike $archive '*错因：计算失误*' 'Mistake error type missing.'
+    Assert-WindowTextLike $archive '*我的作答：*x > 3.5*' 'Mistake my answer missing.'
+    Assert-WindowTextLike $archive '*正确答案：x > 5*' 'Mistake correct answer missing.'
+    Assert-WindowTextLike $archive '*第 2 阶段*下次复习 2026-12-20*' 'Mistake review plan missing.'
+    Start-Sleep -Milliseconds 250
+    Save-EvidenceWindow '11-archive-mistakes.png' $archive
+
+    Click-Window $archive 'ArchiveTab_reports'
+    Assert-WindowTextLike $archive '*2026-W51 学习周报*' 'Report row missing.'
+    Assert-WindowTextLike $archive '*reports/2026-W51.md*' 'Report path hint missing.'
+    Save-EvidenceWindow '12-archive-reports.png' $archive
+
+    Click-WindowAsync $archive 'ArchiveReportView_2026-W51'
+    $viewer = Wait-AppWindow '周报 · 2026-W51' 'report viewer window'
+    Assert-WindowTextLike $viewer '*2026-W51 学习周报*' 'Report viewer title missing.'
+    Assert-WindowTextLike $viewer '*完成率 50%*' 'Report viewer overview missing.'
+    Assert-WindowTextLike $viewer '*下周建议*' 'Report viewer suggestions missing.'
+    Assert-WindowTextLike $viewer '*学习周报 · 应用内预览*' 'Report viewer label missing.'
+    Start-Sleep -Milliseconds 250
+    Save-EvidenceWindow '13-report-view.png' $viewer
+    Click-Window $viewer 'DocumentClose'
+    Wait-AppWindowGone '周报 · 2026-W51' 'report viewer did not close'
+    $archive = Wait-AppWindow '学习档案' 'archive window after report view'
+
+    Click-Window $archive 'ArchiveReportExport_2026-W51'
+    $null = Wait-For {
+        $status = Find-WindowControl $archive 'ArchiveStatus'
+        $status -and $status.Current.Name -eq '已导出 Word：reports/2026-W51.docx'
+    } 'report Word export'
+    $docx = Join-Path $data.FullName 'FinEduApp\workspaces\student\study-coach\reports\2026-W51.docx'
+    $reportCheck = Assert-ReportDocx $docx
+    Write-Output "Exported report docx: $($reportCheck.Length) bytes, $($reportCheck.Entries.Count) zip entries."
+    Start-Sleep -Milliseconds 250
+    Save-EvidenceWindow '14-archive-exported.png' $archive
+
+    Click-Window $archive 'StudyArchiveRefresh'
+    $null = Wait-For {
+        try {
+            $refreshed = Find-WindowControl $archive 'ArchiveReportExport_2026-W51'
+            $refreshed -and $refreshed.Current.IsEnabled -and $refreshed.Current.BoundingRectangle.Width -gt 0 -and
+                (Find-WindowControl $archive 'StudyArchiveRefresh').Current.IsEnabled
+        } catch [ElementNotAvailableException] { $false }
+    } 'archive refresh'
+    if ((Find-WindowText $archive '2026-W51 学习周报') -eq $null) { throw 'Report row missing after refresh.' }
+    Save-EvidenceWindow '15-archive-refreshed.png' $archive
+    Click-Window $archive 'StudyArchiveClose'
+    Wait-AppWindowGone '学习档案' 'archive window did not close'
+    $null = Wait-For { (Find-Control StudyArchiveButton).Current.IsEnabled } 'main window re-enabled after archive'
+
+    # Leaving coach mode hides the archive entry and restores the tutor conversation.
+    $studentModes[0].GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
+    $null = Wait-For {
+        (Find-VisibleText '今天想弄懂什么？') -and
+        (Find-VisibleText '直接提问，或从下面的例子开始') -and
+        !(Is-Shown StudyArchiveButton) -and
+        (Find-VisibleByName '单利和复利有什么区别？')
+    } 'back to tutor mode'
+
     Click StudyButton
     $null = Wait-For { (Find-Control RoundTitle).Current.Name -eq '第 8 次  ·  92 分' } 'latest score'
     $null = Wait-For {
@@ -436,8 +782,12 @@ try {
     'Login UI smoke passed.'
 } finally {
     if ($app -and !$app.HasExited) {
-        $null = $app.CloseMainWindow()
-        $null = $app.WaitForExit(7000)
+        # A modal owned window (学习档案 / 周报预览) blocks CloseMainWindow; never leave an orphan app behind.
+        try { $null = $app.CloseMainWindow() } catch { }
+        if (!$app.WaitForExit(7000)) {
+            try { $app.Kill() } catch { }
+            $null = $app.WaitForExit(3000)
+        }
     }
     $accountFile = Join-Path $data.FullName 'FinEduApp\account.json'
     if (Test-Path -LiteralPath $accountFile) { Remove-Item -LiteralPath $accountFile }
@@ -445,8 +795,8 @@ try {
     if (Test-Path -LiteralPath $studyFile) { Remove-Item -LiteralPath $studyFile }
     foreach ($dir in 'FinEduApp\workspaces\student','FinEduApp\workspaces') {
         $folder = Join-Path $data.FullName $dir
-        if (Test-Path -LiteralPath $folder) { [IO.Directory]::Delete($folder) }
+        if (Test-Path -LiteralPath $folder) { [IO.Directory]::Delete($folder, $true) }
     }
-    if (Test-Path -LiteralPath "$data\FinEduApp") { [IO.Directory]::Delete("$data\FinEduApp") }
-    [IO.Directory]::Delete($data.FullName)
+    if (Test-Path -LiteralPath "$data\FinEduApp") { [IO.Directory]::Delete("$data\FinEduApp", $true) }
+    [IO.Directory]::Delete($data.FullName, $true)
 }

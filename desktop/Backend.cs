@@ -31,6 +31,17 @@ internal record MemoryEntry(string Id, string Kind, string KindLabel, string Con
 internal record MemoryList(MemoryEntry[] Entries, int Total, Dictionary<string, int> ByKind,
     Dictionary<string, string> ByKindLabels, Dictionary<string, int> BySubject);
 internal record MemoryDeleteResult(bool Ok, MemoryEntry? Removed, string Message);
+internal record StudySkill(string Name, string Description, string Markdown);
+internal record StudyTask(string Date, string Topic, string Status, double? Score);
+internal record StudyProgress(string? Week, int Streak, List<StudyTask>? Tasks, Dictionary<string, double>? Mastery);
+internal record StudyMistake(string Id, string Date, string Topic, string Question,
+    [property: JsonPropertyName("my_answer")] string MyAnswer,
+    [property: JsonPropertyName("correct_answer")] string CorrectAnswer,
+    [property: JsonPropertyName("error_type")] string ErrorType, int Stage,
+    [property: JsonPropertyName("next_review")] string NextReview);
+internal record StudyReport(string Week, string Markdown);
+internal record StudyArchiveSnapshot(StudySkill Skill, string Profile, string Plan, StudyProgress Progress,
+    List<StudyMistake> Mistakes, List<StudyReport> Reports, string UpdatedAt);
 internal sealed record ChatTurn(
     [property: JsonPropertyName("role")] string Role,
     [property: JsonPropertyName("content")] string Content);
@@ -126,6 +137,8 @@ internal sealed class Backend : IDisposable
         Send<MemoryList>(HttpMethod.Get, "workspace/memories", null, ct);
     public Task<MemoryDeleteResult> DeleteMemory(string id, CancellationToken ct) =>
         Send<MemoryDeleteResult>(HttpMethod.Delete, $"workspace/memories/{Uri.EscapeDataString(id)}", null, ct);
+    public Task<StudyArchiveSnapshot> StudyArchive(CancellationToken ct) =>
+        Send<StudyArchiveSnapshot>(HttpMethod.Get, "study/archive", null, ct);
     public Task<JobInfo> Cancel(string id, CancellationToken ct) => Send<JobInfo>(HttpMethod.Delete, $"jobs/{id}", null, ct);
     public Task<Status> Status(CancellationToken ct) => Send<Status>(HttpMethod.Get, "status", null, ct);
     public Task<AuthState> AuthState(CancellationToken ct) => Send<AuthState>(HttpMethod.Get, "auth/state", null, ct);

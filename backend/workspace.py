@@ -58,7 +58,8 @@ def split_grade(answer: str, secret: str) -> tuple[str, Grade | None]:
 
 class Workspace:
     def __init__(self, root: Path, salt: bytes):
-        self.path = root / 'workspaces' / 'student' / 'learning.sqlite3'
+        self.root = Path(root)
+        self.path = self.root / 'workspaces' / 'student' / 'learning.sqlite3'
         self.entropy = b'FinEdu/student/learning/v1:' + salt
         self.generating: set[int] = set()  # event loop only; interrupted reports are never auto-retried
 
