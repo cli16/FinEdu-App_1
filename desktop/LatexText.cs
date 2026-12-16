@@ -4,9 +4,9 @@ using System.Text.RegularExpressions;
 namespace FinEduApp;
 
 /// <summary>
-/// Converts common LaTeX math into readable plain Unicode text. Used for DOCX delivery,
-/// where a native formula renderer is not available offline; the in-app viewer and PNG
-/// delivery still render real formulas via WpfMath.
+/// Converts common LaTeX math into readable plain Unicode text. Used as the DOCX fallback
+/// when <see cref="LatexOmml"/> cannot build an Office Math object; the in-app viewer and
+/// PNG delivery still render real formulas via WpfMath.
 /// </summary>
 internal static class LatexText
 {

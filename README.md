@@ -98,12 +98,12 @@ try {
 
 ### 练习生成的文件交付
 
-练习生成完成后，结果区先显示「文本」（可复制、可渲染公式的正文），下方是「文件交付」。每次成功生成都会在本机创建一组文件：Markdown 文档、Word 文档（`.docx`）和 A4 分页图片（`.png`）。卡片显示格式、文件名与大小，点击即可打开；「打开文件夹」会定位到本次输出目录。
+练习生成完成后，结果区先显示「文本」（可复制、可渲染公式的正文），下方是「文件交付」。每次成功生成都会在本机创建一组文件：Markdown 文档（保留原始 Markdown 与 LaTeX）、Word 文档（`.docx`，独立 Word 排版，公式为 Word 原生公式对象）和 A4 分页图片（`.png`）。卡片显示格式、文件名与大小，点击即可打开；「打开文件夹」会定位到本次输出目录。
 
 - **Markdown 文档**：在应用内的「文档预览」窗口打开，复用与结果区相同的本地 Markdown + LaTeX 渲染；窗口右上角可用「用系统程序打开」交给系统默认程序。
 - **Word 文档与图片**：不在应用内打开，直接交给 Windows 默认程序。环境未关联对应程序时，打开会失败并弹出提示，可改用「打开文件夹」后手动处理。
 - **存放位置**：`%LOCALAPPDATA%\FinEduApp\deliveries\<标题前 24 个字符>_<任务 ID 前 8 位>\`，文件名与题面首行一致（清洗非法字符）；同一任务目录内的文件会被重新生成时覆盖，应用不会自动清理历史交付文件。
-- **内容边界**：Word 文档中的公式会转成可读的 Unicode 线性文本（不是 Word 公式对象）；PNG 最多 20 页，超出部分不输出；仅「练习生成」生成文件交付，其他模式与知识答疑不生成文件。交付文件包含模型输出的全部文字，请像对待回答一样核对后再分发。
+- **内容边界**：Word 文档使用独立的 Word 排版（不复用应用内的 Markdown 样式），公式转为 Word 原生公式对象（OMML，可在 Word 中双击编辑）；无法解析的公式整条回退为 Unicode 线性文本，个别生僻宏在公式内按名称显示。PNG 最多 20 页，超出部分不输出；仅「练习生成」生成文件交付，其他模式与知识答疑不生成文件。交付文件包含模型输出的全部文字，请像对待回答一样核对后再分发。
 
 ### 学生工作区 · 最近状态
 
@@ -202,7 +202,7 @@ try {
 | 并行与排队 | 每个后端实例同时生成最多 3 个任务，另可等待 12 个。生成超时 30 分钟，不含排队时间 |
 | 记录保留 | 侧栏最多 100 条对话或任务。后端定期清理已结束的任务，最多保留 100 条，约 30 分钟后过期 |
 | 输出长度 | 目录给出有效 `max_output_tokens` 时将其作为 `max_tokens`，否则省略该参数。达到上限时提示截断，不自动续写 |
-| 文件交付 | 仅「练习生成」成功后生成；Word 公式为 Unicode 线性文本；PNG 为 A4（1588×2246 像素），最多 20 页，超出部分不输出；文件写入本机 `deliveries\` 后保留，不随清空会话或退出删除 |
+| 文件交付 | 仅「练习生成」成功后生成；Word 为独立 Word 排版，公式为原生公式对象（OMML，无法转换时回退 Unicode 线性文本）；PNG 为 A4（1588×2246 像素），最多 20 页，超出部分不输出；文件写入本机 `deliveries\` 后保留，不随清空会话或退出删除 |
 
 ## 常见问题
 
@@ -252,7 +252,7 @@ powershell -NoProfile -File .\tests\ui_login.ps1
 | [登录窗口](desktop/LoginWindow.xaml) · [本地服务客户端](desktop/Backend.cs) | 登录、子进程管理、请求与断线恢复 |
 | [模型菜单](desktop/ModelMenu.xaml.cs) · [思考滑块](desktop/EffortSlider.cs) | 模型选择、远端档位与 WPF 动画 |
 | [Markdown](desktop/MarkdownRenderer.cs) · [LaTeX](desktop/LatexRenderer.cs) · [思考面板](desktop/ThinkingPanel.xaml) | 回答排版与折叠显示 |
-| [文件交付](desktop/Delivery.cs) · [Word 导出](desktop/MarkdownDocx.cs) · [PNG 分页](desktop/PngDocumentRenderer.cs) · [文档预览](desktop/DocumentWindow.xaml) | 练习生成交付包、DOCX 生成、A4 分页与内建 Markdown 预览窗口 |
+| [文件交付](desktop/Delivery.cs) · [Word 独立排版](desktop/WorksheetDocx.cs) · [OMML 公式](desktop/LatexOmml.cs) · [PNG 分页](desktop/PngDocumentRenderer.cs) · [文档预览](desktop/DocumentWindow.xaml) | 练习生成交付包、独立 Word 排版与原生公式、A4 分页与内建 Markdown 预览窗口 |
 | [后端入口](backend/__main__.py) · [本机接口](backend/api.py) · [模型与调度](backend/agent.py) | 服务生命周期、请求校验、DeepSeek 调用和任务队列 |
 | [账户](backend/accounts.py) · [密钥存储](backend/vault.py) · [测试](tests/) | 本地认证、DPAPI 与回归测试 |
 

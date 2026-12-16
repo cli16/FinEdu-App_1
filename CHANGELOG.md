@@ -15,7 +15,8 @@
   - 思考内容不进入「复制结果」「复制对话」，不进入多轮 `history`，也不写入会话记录。
 - 侧栏把手（`SidebarToggle`）固定在分界线垂直正中。展开与收起时宽度在 258 和 76 之间平滑过渡，文字与图标渐隐渐显，可中途反向切换。收起后保留 Logo、新建任务、账户和设置。侧栏入场、按钮悬停与选中会话加入轻量动效，遵循 Windows 动画设置。
 - **练习生成结果改为「文本 + 文件交付」**：练习生成完成后，结果区在「文本」正文下方显示「文件交付」，自动在 `%LOCALAPPDATA%\FinEduApp\deliveries\<标题>_<任务 ID 前 8 位>\` 生成 Markdown（`.md`）、Word（`.docx`）和 A4 分页 PNG 文件，卡片显示格式、文件名与大小；「打开文件夹」定位输出目录。
-  - 新增 `desktop/Delivery.cs`（`DeliveryBuilder`/`DeliveryOpen`）、`desktop/MarkdownDocx.cs`（基于 Markdig 语法树的手写 OOXML，无新增依赖）、`desktop/LatexText.cs`（公式转 Unicode 线性文本）、`desktop/PngDocumentRenderer.cs`（复用本地 Markdown+LaTeX 渲染器分页，A4 794×1123 DIP、192 DPI、最多 20 页）与 `desktop/DocumentWindow.xaml`（`.cs`）（应用内 Markdown+LaTeX 文档预览窗）。
+  - 新增 `desktop/Delivery.cs`（`DeliveryBuilder`/`DeliveryOpen`）、`desktop/WorksheetDocx.cs`（独立 Word 排版，手写 OOXML，无新增依赖）、`desktop/LatexOmml.cs`（LaTeX → Word 原生公式对象 OMML，无新增依赖）、`desktop/LatexText.cs`（公式无法转 OMML 时的 Unicode 线性文本回退）、`desktop/PngDocumentRenderer.cs`（复用本地 Markdown+LaTeX 渲染器分页，A4 794×1123 DIP、192 DPI、最多 20 页）与 `desktop/DocumentWindow.xaml`（`.cs`）（应用内 Markdown+LaTeX 文档预览窗）。
+  - **Word 文档改为独立 Word 排版**：不再复用 Markdown 结构解析（原 `desktop/MarkdownDocx.cs` 移除），自有内容扫描器与版式（题头、姓名/班级/日期行、深青小节条带、选择题/选项/引用/列表/表格/代码块、参考答案另起页、页眉页码与页脚提示）；公式转为 Word 原生公式对象（OMML），可在 Word 中双击编辑；解析异常或空公式整条回退为可读线性文本。`.md` 仍保留原始 Markdown 与 LaTeX，不做改动。
   - Markdown 文档在应用内 `DocumentWindow` 打开（「用系统程序打开」可交给系统默认程序），Word 与图片通过系统默认程序外部打开；仅「练习生成」生成文件交付，其他模式与知识答疑不生成；生成失败时在交付区显示错误，不影响文本结果与复制行为。
   - 交付文件写入本机数据目录 `deliveries\`，不进入会话记录、不自动清理；不引入新依赖。
 - 结果区与知识答疑对话气泡加入本地离线 **Markdown 与 LaTeX 数学公式渲染**：

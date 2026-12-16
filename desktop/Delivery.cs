@@ -64,7 +64,7 @@ internal static class DeliveryBuilder
         var docxPath = Path.Combine(folder, baseName + ".docx");
         try
         {
-            File.WriteAllBytes(docxPath, MarkdownDocx.Build(body, title));
+            File.WriteAllBytes(docxPath, WorksheetDocx.Build(prompt, body, title));
             files.Add(new DeliveryFile
             {
                 Format = "docx",
