@@ -8,7 +8,7 @@ from uuid import uuid4
 
 import httpx
 
-from backend.agent import Generation, Scheduler
+from backend.agent import REASONING_CLIPPED, REASONING_LIMIT, Generation, Scheduler
 from backend.api import create_app
 from backend.vault import Vault, dpapi
 
@@ -41,6 +41,7 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
         self.release = asyncio.Event()
         self.code = 200
         self.catalog_code = 200
+        self.reasoning = None
 
         async def provider(request):
             if request.url.path == '/models':
@@ -56,7 +57,10 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
                 ]})
             self.requests.append(request)
             await self.release.wait()
-            return httpx.Response(self.code, json={'choices': [{'message': {'content': '答案 ' + KEY.decode()}}]})
+            message = {'content': '答案 ' + KEY.decode()}
+            if self.reasoning is not None:
+                message['reasoning_content'] = self.reasoning
+            return httpx.Response(self.code, json={'choices': [{'message': message}]})
 
         api = create_app('test-session', self.vault, httpx.MockTransport(provider))
         await self.enterAsyncContext(api.router.lifespan_context(api))
@@ -301,6 +305,30 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
         r = await self.client.get(await self.submit())
         self.assertEqual(r.json()['state'], 'failed')
         self.assertNotIn(KEY, r.content)
+
+    async def test_reasoning_passthrough_is_redacted(self):
+        await self.configure()
+        self.release.set()
+        self.reasoning = '先看题目，再把 ' + KEY.decode() + ' 代进去。\n\n第二步：核对单位。'
+        payload = await self.wait_completed(await self.submit())
+        self.assertEqual(payload['state'], 'completed')
+        self.assertEqual(payload['reasoning'], '先看题目，再把 [已隐藏] 代进去。\n\n第二步：核对单位。')
+        self.assertEqual(payload['answer'], '答案 [已隐藏]')
+
+    async def test_reasoning_is_bounded_and_optional(self):
+        await self.configure()
+        self.release.set()
+        # A model without a thinking chain reports an empty string, never a missing field.
+        payload = await self.wait_completed(await self.submit())
+        self.assertEqual(payload['reasoning'], '')
+        self.reasoning = '思' * (REASONING_LIMIT + 500)
+        payload = await self.wait_completed(await self.submit())
+        self.assertEqual(payload['reasoning'],
+                         '思' * REASONING_LIMIT + REASONING_CLIPPED)
+        # Non-string payloads from the provider must not reach the API.
+        self.reasoning = 42
+        payload = await self.wait_completed(await self.submit())
+        self.assertEqual(payload['reasoning'], '')
 
     async def test_timeout_and_early_cancel(self):
         async def blocked(request):

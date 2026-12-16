@@ -15,6 +15,9 @@ ROLES = {
 }
 SYSTEM_SUFFIX = '优先用清晰的中文 Markdown（小标题、列表、表格、代码块）作答，数学公式使用 LaTeX（行内用 $...$，独立公式用 $$...$$）。对不确定的信息明确说明。'
 MULTI_TURN_NOTE = '这是多轮对话：请结合上文回答当前问题，不要重复已经讲过的内容。'
+# The thinking chain is shown in the UI, not sent back: keep it bounded so every poll stays small.
+REASONING_LIMIT = 12_000
+REASONING_CLIPPED = '…（思考内容过长，已截断）'
 
 
 class AgentError(Exception):
@@ -92,7 +95,7 @@ async def list_models(client: httpx.AsyncClient, key: bytes) -> dict[str, Model]
 
 
 async def generate(client: httpx.AsyncClient, key: bytes, mode: str, prompt: str, options: Generation,
-                   history: Sequence[Mapping[str, str]] = ()) -> str:
+                   history: Sequence[Mapping[str, str]] = ()) -> tuple[str, str]:
     thinking = options.effort != 'none'
     system = ROLES[mode] + SYSTEM_SUFFIX
     if mode == 'tutor':
@@ -110,14 +113,26 @@ async def generate(client: httpx.AsyncClient, key: bytes, mode: str, prompt: str
                                  headers={b'Authorization': b'Bearer ' + key}, json=body)
     check_response(response)
     choice = response.json()['choices'][0]
-    answer = choice['message']['content']
+    message = choice['message']
+    answer = message['content']
+    reasoning = thinking_chain(message, key.decode('ascii'))
     if choice.get('finish_reason') == 'length' and not answer:
         raise AgentError('已达到模型输出上限，请降低思考等级或缩小问题范围。')
     if not isinstance(answer, str) or not answer.strip():
         raise AgentError('模型未返回有效答案，请调整问题后重试。')
     if choice.get('finish_reason') == 'length':
         answer += '\n\n（已达到模型输出上限，请缩小问题范围。）'
-    return answer.replace(key.decode('ascii'), '[已隐藏]')
+    return answer.replace(key.decode('ascii'), '[已隐藏]'), reasoning
+
+
+def thinking_chain(message: Mapping, secret: str) -> str:
+    """The optional reasoning_content of a reasoning model, redacted and bounded."""
+    value = message.get('reasoning_content')
+    if not isinstance(value, str):
+        return ''
+    # Redact before clipping so a key straddling the limit cannot be half-echoed.
+    text = value.replace(secret, '[已隐藏]').strip()
+    return text if len(text) <= REASONING_LIMIT else text[:REASONING_LIMIT] + REASONING_CLIPPED
 
 
 @dataclass
@@ -125,12 +140,14 @@ class Job:
     id: str = field(default_factory=lambda: uuid4().hex)
     state: str = 'queued'
     answer: str = ''
+    reasoning: str = ''
     error: str = ''
     finished: float | None = None
     task: asyncio.Task | None = field(default=None, repr=False)
 
     def view(self):
-        return dict(id=self.id, state=self.state, answer=self.answer, error=self.error)
+        return dict(id=self.id, state=self.state, answer=self.answer,
+                    reasoning=self.reasoning, error=self.error)
 
 
 class Scheduler:
@@ -166,8 +183,8 @@ class Scheduler:
             async with self.slots:
                 job.state = 'running'
                 async with asyncio.timeout(self.timeout):
-                    answer = await generate(self.client, key, mode, prompt, options, history)
-                job.answer, job.state = answer, 'completed'
+                    answer, reasoning = await generate(self.client, key, mode, prompt, options, history)
+                job.answer, job.reasoning, job.state = answer, reasoning, 'completed'
         except asyncio.CancelledError:
             job.state = 'cancelled'
         except AgentError as exc:

@@ -16,11 +16,14 @@ internal record Mode(string Code, string Name, string Question, string Example);
 internal sealed class ChatMessage(string role, string text, string state = "normal") : INotifyPropertyChanged
 {
     private string content = text;
+    private string reasoning = "";
     private string status = state;
     private bool failed;
 
     public string Role { get; } = role;
     public string Text { get => content; set { if (content == value) return; content = value; Changed(nameof(Text)); } }
+    /// <summary>The optional thinking chain that produced this answer; empty when none was returned.</summary>
+    public string Reasoning { get => reasoning; set { if (reasoning == value) return; reasoning = value; Changed(nameof(Reasoning)); } }
     public string State { get => status; set { if (status == value) return; status = value; Changed(nameof(State)); } }
     /// <summary>A question whose turn failed or was cancelled; excluded from later history.</summary>
     public bool Failed { get => failed; set { if (failed == value) return; failed = value; Changed(nameof(Failed)); } }
@@ -528,6 +531,7 @@ public partial class MainWindow : Window
             if (state == "completed")
             {
                 pending.Text = entry.Info.Answer;
+                pending.Reasoning = entry.Info.Reasoning ?? "";
                 pending.State = "normal";
             }
             else if (state == "cancelled")
@@ -592,6 +596,8 @@ public partial class MainWindow : Window
         var source = conversation ? item!.Messages : null;
         if (!ReferenceEquals(ConversationList.ItemsSource, source)) ConversationList.ItemsSource = source;
         Answer.Visibility = conversation ? Visibility.Collapsed : Visibility.Visible;
+        // A conversation carries one thinking chain per bubble, so the shared panel stays empty.
+        AnswerThinking.Text = conversation ? "" : item?.Info.Reasoning ?? "";
         if (conversation)
         {
             Copy.IsEnabled = item!.Messages.Any(x => x.Role == "assistant" && x.State == "normal" && x.Text.Length > 0);

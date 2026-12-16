@@ -12,7 +12,7 @@ namespace FinEduApp;
 
 internal record Status(bool Configured, bool Remembered, bool LoadError);
 internal record ModelInfo(string Id, string Name, string[] Levels, string? DefaultLevel, int? Limit, int? ContextWindow);
-internal record JobInfo(string Id, string State, string Answer, string Error);
+internal record JobInfo(string Id, string State, string Answer, string Error, string? Reasoning = null);
 internal sealed record ChatTurn(
     [property: JsonPropertyName("role")] string Role,
     [property: JsonPropertyName("content")] string Content);

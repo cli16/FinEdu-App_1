@@ -7,9 +7,9 @@
 
 - 产品：**FinEdu**（仓库文件夹仍叫 `FinEdu-App-main`，可执行文件/命名空间/数据目录仍是 `FinEduApp`，这是有意的兼容决定，不要改）。
 - 形态：Windows 桌面应用 = WPF（.NET 8，`desktop/`）+ 本机 FastAPI 子进程（Python 3.11+，`backend/`）。Python 子进程只监听 `127.0.0.1` 随机端口，由 WPF 启动并管理生命周期。
-- 功能：知识答疑（**多轮对话**：会话记录、对话气泡、追问带 `history`、失败/取消轮次不进入后续上下文、复制对话）/ 备课设计 / 练习生成 / 作业点评（后三种为**独立单次任务**）；对话气泡与单次结果均支持离线 **Markdown + LaTeX 数学公式渲染**；左侧记录支持右键「重命名… / 复制内容 / 删除… / 清空全部历史…」；可并行提交、排队、取消、复制结果；模型列表与思考档位从 DeepSeek `/models` 读取，生成请求不再写死 4096 tokens；思考档位用 Gemini 渐变轨道 + 白色圆钮的滑块浮层选择（参考 dsh-reasoning-effort 浅色主题，C#/WPF 重写，MIT 声明见 `THIRD_PARTY_NOTICES.md`）。
+- 功能：知识答疑（**多轮对话**：会话记录、对话气泡、追问带 `history`、失败/取消轮次不进入后续上下文、复制对话）/ 备课设计 / 练习生成 / 作业点评（后三种为**独立单次任务**）；对话气泡与单次结果均支持离线 **Markdown + LaTeX 数学公式渲染**；模型返回的**思考过程**以可折叠面板展示（单次任务共用一个、对话每轮各一个，点击表头展开/收起，思考不进入复制与上下文）；左侧记录支持右键「重命名… / 复制内容 / 删除… / 清空全部历史…」；可并行提交、排队、取消、复制结果；模型列表与思考档位从 DeepSeek `/models` 读取，生成请求不再写死 4096 tokens；思考档位用 Gemini 渐变轨道 + 白色圆钮的滑块浮层选择（参考 dsh-reasoning-effort 浅色主题，C#/WPF 重写，MIT 声明见 `THIRD_PARTY_NOTICES.md`）。
 - 密钥：前端密码框 → DPAPI(CurrentUser) 封装 → 后端校验/内存持有；可选再经 DPAPI 写入 `%LOCALAPPDATA%\FinEduApp\key.dpapi`。前端从不读回密钥。
-- 当前验证：**28 项离线自动化测试通过**（service 18、framing 5、metadata 5）；构建 0 警告 0 错误。真实 DeepSeek 联机验收独立进行，自动化使用模拟服务与假密钥。
+- 当前验证：**30 项离线自动化测试通过**（service 20、framing 5、metadata 5）；构建 0 警告 0 错误；UI 侧另有本地 mock 服务的 UIA 冒烟（思考面板展开/收起、无思考模型不出面板、对话各轮独立，41 项断言）。真实 DeepSeek 联机验收独立进行，自动化使用模拟服务与假密钥。
 - 构建前查看 `git status` 并关闭正在运行的 `FinEduApp.exe` 实例。
 
 ## 1. 路径与快速命令
@@ -47,6 +47,7 @@ Get-Process FinEduApp -ErrorAction SilentlyContinue
 | `desktop/AppMeta.cs` | 元数据加载与清洗（根优先→exe 旁回退；缺失/损坏回退默认；codename 白名单式清洗） | 与 `tests/test_metadata.py`、`README.md`「程序元数据」同步 |
 | `desktop/MainWindow.xaml` / `.xaml.cs` | 主界面、四种模式（选中标记滑动与文案淡入动画）、会话记录/任务列表、多轮对话与气泡、右键菜单、重命名/复制/删除/清空、轮询、取消、后端断连恢复、窗口适配、`ApplyMeta` | **最热文件**；同一时间只允许一个 AI 改；不要改 `Title`/`AutomationId` 约定（见 §8）；对话/历史规则见 §3、§6 |
 | `desktop/MarkdownView.xaml` / `.xaml.cs` | 离线 Markdown + LaTeX 展示控件（用于单次任务 `Answer` 与对话气泡 `Body`）；支持 `Compact`/`InvertSurface`/`IsError`/`PlainMode`、原文同步 `AutomationProperties.Name`、气泡内滚轮转发 | 保持 `Answer`/`Body` 的 `AutomationId` 与 `Name`（原始 Markdown 文本）；复制动作读原始文本而非渲染树 |
+| `desktop/ThinkingPanel.xaml` / `.xaml.cs` | 思考过程折叠面板：`Text`/`IsExpanded` 两个 DP，表头显示「思考过程 · N 字 · 已收起/已展开」，正文限高 220px 内滚动并转发滚轮到外层；`Text` 为空时整体隐藏 | 单次任务结果区是共享实例（`AnswerThinking`），对话气泡内是每轮实例；内容变化自动收起、同内容保持展开状态（轮询重渲染依赖这一点）；正文用纯 `TextBlock` 而非 `MarkdownView`；思考内容不得进入复制文本、`history` 或会话记录 |
 | `desktop/MarkdownRenderer.cs` | 基于 `Markdig 1.6.0` 的 WPF `FlowDocument` / `InlineCollection` 渲染器（标题、列表、任务清单、引用、圆角 GFM 表格、带复制按钮的代码块、行内/块级公式） | 不启用下标/上标扩展（防误伤 `5~10`）；禁用远端图片自动拉取；链接仅允许 `http/https` |
 | `desktop/LatexRenderer.cs` | LaTeX 预处理（保护代码/货币、转 `\(...\)`/`\[...\]`）、归一化（`aligned`/`cases`/矩阵/常用命令/裸 CJK）与基于 `WpfMath 2.1.0` 的有界缓存矢量渲染（256 条、4000 字符上限） | 保持零反射基线探针与异常降级（回退等宽源码）；勿移除长度与缓存上限 |
 | `desktop/RenameWindow.xaml` / `.xaml.cs` | 重命名会话对话框（`NameBox` 最多 80 字符、空名称提示、`NewTitle` 返回） | 由 `MainWindow.MenuRename` 打开；改 UIA 名称同步 §8；`CaptionButtons` 复用；不要改成直接改 `Entry.Title` 的快捷入口（重命名逻辑集中在 `RenameEntry`） |
@@ -59,10 +60,10 @@ Get-Process FinEduApp -ErrorAction SilentlyContinue
 | `desktop/App.xaml` / `.xaml.cs` | 应用入口、共享画刷与按钮样式（`Primary` 等） | — |
 | `desktop/FinEduApp.slnx` | 解决方案文件（仅引用 `FinEduApp.csproj`），供 IDE / `dotnet build desktop\FinEduApp.slnx` 使用 | 项目文件增删时同步；发布构建入口仍是 csproj |
 | `backend/__main__.py` | 生成 session token、随机端口、stdout 握手、父进程 EOF 退出、uvicorn 配置 | 握手格式与 `Backend.StartAsync` 是契约；`log_level='critical'` 防污染 stdout |
-| `backend/api.py` | `create_app()`：鉴权中间件、`/status`、`/credential`、`/jobs` 契约与大小限制、`Submission.history`（`HistoryMessage(role, content)`，最多 24 条、每条 1–8000 字符、与 prompt 合计 ≤28000）、固定中文错误文案 | 错误文案前端会直接展示；不要回传上游错误正文；POST 上限 200000（PUT 4096） |
-| `backend/agent.py` | `list_models()`、`ROLES` 角色提示词、`SYSTEM_SUFFIX`/`MULTI_TURN_NOTE`、`generate(..., history=())`、`Job`、`Scheduler`（并发 3 + 等待 12、30 分钟超时、prune） | `messages = [system, *history, user]`；tutor（含无历史首轮）始终追加多轮提示 `MULTI_TURN_NOTE`；不要引入等待点破坏准入原子性；只发固定安全错误 |
+| `backend/api.py` | `create_app()`：鉴权中间件、`/status`、`/credential`、`/jobs` 契约与大小限制、`Submission.history`（`HistoryMessage(role, content)`，最多 24 条、每条 1–8000 字符、与 prompt 合计 ≤28000）、固定中文错误文案 | 错误文案前端会直接展示；不要回传上游错误正文；POST 上限 200000（PUT 4096）；`GET /jobs` 的 `reasoning` 来自 `Job.view()`，不要在这里二次拼接 |
+| `backend/agent.py` | `list_models()`、`ROLES` 角色提示词、`SYSTEM_SUFFIX`/`MULTI_TURN_NOTE`、`generate(..., history=())` 返回 `(answer, reasoning)`、`thinking_chain()`、`REASONING_LIMIT`/`REASONING_CLIPPED`、`Job`、`Scheduler`（并发 3 + 等待 12、30 分钟超时、prune） | `messages = [system, *history, user]`；tutor（含无历史首轮）始终追加多轮提示 `MULTI_TURN_NOTE`；思考文本必须**先脱敏再截断**（避免密钥跨截断边界被半输出）；不要引入等待点破坏准入原子性；只发固定安全错误 |
 | `backend/vault.py` | DPAPI 封装、`valid_key`、`Vault` 原子写、16 KB 文件上限 | 密钥不进日志/异常；写盘走临时文件 + `os.replace` |
-| `tests/test_service.py` | 服务契约、模型目录、思考档位、调度、轮换、超时、错误脱敏、DPAPI 往返、多轮 `history` 契约（消息构造/条数与字符上限/单次任务不带 history 等，18 项） | 用 mock transport + 假 key；新增后端行为优先在这里补 |
+| `tests/test_service.py` | 服务契约、模型目录、思考档位、调度、轮换、超时、错误脱敏、DPAPI 往返、多轮 `history` 契约（消息构造/条数与字符上限/单次任务不带 history 等）、思考过程契约（透传与脱敏、长度上限与缺省，20 项） | 用 mock transport + 假 key；新增后端行为优先在这里补 |
 | `tests/test_framing.py` | 真实 HTTP 分帧/大小限制（chunked 拒绝、POST 200000 字节边界等，5 项） | 改鉴权/大小限制必跑 |
 | `tests/test_metadata.py` | `app-meta.json` 契约（5 项） | 改元数据字段/格式时同步；**测试会读仓库根 JSON**，验证改值后要还原 |
 | `Start.cmd` | 找 Python → 建/校验 venv → 装依赖 → 缺 exe 时构建 → 校验 Runtime → 启动 | ASCII + CRLF；`cmd` 语法，不要用 PowerShell；改动必须做 fresh 副本验证 |
@@ -82,7 +83,7 @@ Get-Process FinEduApp -ErrorAction SilentlyContinue
 | GET | `/models` | — | `{models:[{id,name,levels,defaultLevel,limit,contextWindow}]}` | 读取当前密钥可用的文本模型；换密钥清除目录，需要重新获取 |
 | PUT | `/credential?remember=true\|false` | Body = DPAPI 封装后的密钥字节（上限 4096） | 同 `/status` | 格式非法 → 400；解密失败 → 400；保存失败 → 503（保持旧密钥） |
 | DELETE | `/credential` | — | 同 `/status` | 移除内存与磁盘密钥 |
-| POST | `/jobs` | `{mode, prompt, model, effort, history?}`；`mode ∈ tutor/lesson/quiz/review`；`prompt` 1–8000 字符（trim 后非空）；`history` 可选，`[{role: user\|assistant, content: 1–8000}]`，最多 24 条，`len(prompt)+sum(len(content)) ≤ 28000` | 202 `{id, state, answer, error}` | 未配置密钥或模型不在目录 → 409；思考档位不支持 → 422；`history` 过长 → 422 `对话上下文过长，请新建对话。`；槽位满（15）→ 429；体校验失败统一 → 422 `请检查任务类型、输入长度、对话历史及所选模型参数。` |
+| POST | `/jobs` | `{mode, prompt, model, effort, history?}`；`mode ∈ tutor/lesson/quiz/review`；`prompt` 1–8000 字符（trim 后非空）；`history` 可选，`[{role: user\|assistant, content: 1–8000}]`，最多 24 条，`len(prompt)+sum(len(content)) ≤ 28000` | 202 `{id, state, answer, reasoning, error}` | 未配置密钥或模型不在目录 → 409；思考档位不支持 → 422；`history` 过长 → 422 `对话上下文过长，请新建对话。`；槽位满（15）→ 429；体校验失败统一 → 422 `请检查任务类型、输入长度、对话历史及所选模型参数。` |
 | GET | `/jobs/{id}` | — | `{id, state, answer, error}` | 不存在/已清理 → 404 |
 | DELETE | `/jobs/{id}` | — | `{id, state, answer, error}` | 取消；已结束任务返回当前视图 |
 
@@ -99,7 +100,7 @@ Get-Process FinEduApp -ErrorAction SilentlyContinue
 2. **不弱化后端边界**：不开放 `docs/openapi`、不放宽 `X-FinEdu-Session`/`Origin`/大小限制、不开启代理/重定向（`trust_env=False`、`UseProxy=false`、`AllowAutoRedirect=false`）、不把上游错误正文透传给前端、后端仍只绑 `127.0.0.1`、仍单进程（多 worker 会破坏调度器状态）。
 3. **不要改**：exe 名 `FinEduApp.exe`、命名空间 `FinEduApp`、数据目录 `%LOCALAPPDATA%\FinEduApp`、`Start.cmd` 文件名；不要重新加回顶部 `deepseek-flash` 胶囊（用户明确要求去掉）；不要提交 `bin/`、`obj/`、`.venv/`、`.tools/`、`*.dpapi`、个人截图/临时调试文件；不要删除用户的 `%LOCALAPPDATA%\FinEduApp\key.dpapi`（除非清理自己测试产生的假密钥并确认）。
 4. **不要同时**：两个 AI 同时 `dotnet build` 到同一 `desktop\bin`；同时启动多个 app 实例；一边改 `app-meta.json` 一边跑 `tests/test_metadata.py`（测试读仓库根文件）；同时改同一个共享文件（见 §5）。
-5. **UI 文案与交互**：中文界面、固定错误提示、`AutomationId`（`BrandName`、`VersionPillText`、`KeyState`、`Settings`、`Run`、`Stop`、`Copy`、`LengthLabel`、`Question`、`Hint`、`Example`、`Prompt`、`History`、`NoHistory`、`Counter`、`ResultTitle`、`ResultStatus`、`ConversationScroll`、`ConversationList`、`Empty`、`EmptyText`、`Answer`、`ModelPill`、`PillModel`、`PillEffort`、`ModelRow`、`EffortRow`、`ResetDefault`、`ModelsBack`、`RefreshModels`、`ModelOption_<id>`、`EffortBack`、`EffortName`、`EffortHint`、`NoticeText`、`RetryModels`、`ModelsNotice`、`NameBox`；右键菜单项文本 `重命名…`/`复制内容`/`删除…`/`清空全部历史…`；重命名窗口 `重命名会话`、按钮 `保存`/`取消`）被冒烟脚本/UIA 使用，改名前先全仓搜索并同步说明；思考子视图已改为滑块，不再有 `EffortOption_*` 行；`EffortSlider` 为 Grid、无 AutomationPeer；最小窗口 950×660、默认 1160×790。
+5. **UI 文案与交互**：中文界面、固定错误提示、`AutomationId`（`BrandName`、`VersionPillText`、`KeyState`、`Settings`、`Run`、`Stop`、`Copy`、`LengthLabel`、`Question`、`Hint`、`Example`、`Prompt`、`History`、`NoHistory`、`Counter`、`ResultTitle`、`ResultStatus`、`ConversationScroll`、`ConversationList`、`Empty`、`EmptyText`、`Answer`、`ThinkingToggle`、`ThinkingBody`、`ModelPill`、`PillModel`、`PillEffort`、`ModelRow`、`EffortRow`、`ResetDefault`、`ModelsBack`、`RefreshModels`、`ModelOption_<id>`、`EffortBack`、`EffortName`、`EffortHint`、`NoticeText`、`RetryModels`、`ModelsNotice`、`NameBox`；右键菜单项文本 `重命名…`/`复制内容`/`删除…`/`清空全部历史…`；重命名窗口 `重命名会话`、按钮 `保存`/`取消`）被冒烟脚本/UIA 使用，改名前先全仓搜索并同步说明；思考子视图已改为滑块，不再有 `EffortOption_*` 行；`EffortSlider` 为 Grid、无 AutomationPeer，`ThinkingPanel`（UserControl）同样无独立 peer，UIA 只能看到其中的 `ThinkingToggle` 按钮与 `ThinkingBody` 滚动区；最小窗口 950×660、默认 1160×790。
 6. **不要把真实 API Key、学生个人信息写进任何文件/提交/截图**。
 7. **第三方许可**：`desktop/EffortSlider.cs` 与 `THIRD_PARTY_NOTICES.md` 中 dsh-reasoning-effort（MIT）的署名、许可全文与修改说明不得删除或含糊化；当前仅做代码与样式移植（Gemini 配色 + 白色圆钮），未再分发原项目角色精灵/图片素材；扩大移植范围或引入外部素材时同步更新声明。
 8. **对话历史规则**：不要把失败/取消的提问或回答、错误气泡、进行中轮次送入 `history`；不要放宽后端的 `24 条`/`28000 字符`/`8000 字符单项` 上限；不要在前端把 `history` 持久化；改 `history` 契约必须同步前后端与测试（§3、§6）。
@@ -117,7 +118,7 @@ Get-Process FinEduApp -ErrorAction SilentlyContinue
 | **E. 元数据/文档** | `app-meta.json`、`desktop/AppMeta.cs`、`README.md`、`CHANGELOG.md`、`FinEdu-preview.png`、`FinEdu-chat.png`、`FinEdu-menu.png`、`FinEdu-effort.png`、`THIRD_PARTY_NOTICES.md`、`HANDOVER.md` | 业务逻辑文件 | 品牌/版本/代号/元数据字段/文档/预览图/第三方声明 |
 | **F. 测试/QA** | 新增测试文件（如 `tests/test_ui_*.py`、`tests/ui_smoke.ps1`）、独立验证报告 | 不改他人测试与源码（发现问题交 owner 修） | 回归矩阵、边界、UIA 冒烟、发布前验收 |
 
-**共享文件清单（必须串行/单一写者）**：`CHANGELOG.md`（各包在顶部 `## [版本]` 下追加自己的条目；合并冲突按版本号排）、`README.md`、`app-meta.json`（E 包 owner）、`desktop/MainWindow.xaml` / `MainWindow.xaml.cs`、`desktop/RenameWindow.*`、`desktop/ModelMenu.*`、`desktop/EffortSlider.cs`（A 包）、`desktop/Backend.cs`（B 包）、`tests/test_service.py` / `tests/test_framing.py`（C 包）、`FinEdu-preview.png` / `FinEdu-chat.png` / `FinEdu-menu.png` / `FinEdu-effort.png`（UI 变更后由 A/E 统一重截）、`THIRD_PARTY_NOTICES.md`（移植范围/许可说明变更时同步）。
+**共享文件清单（必须串行/单一写者）**：`CHANGELOG.md`（各包在顶部 `## [版本]` 下追加自己的条目；合并冲突按版本号排）、`README.md`、`app-meta.json`（E 包 owner）、`desktop/MainWindow.xaml` / `MainWindow.xaml.cs`、`desktop/RenameWindow.*`、`desktop/ModelMenu.*`、`desktop/EffortSlider.cs`、`desktop/ThinkingPanel.*`（A 包）、`desktop/Backend.cs`（B 包）、`tests/test_service.py` / `tests/test_framing.py`（C 包）、`FinEdu-preview.png` / `FinEdu-chat.png` / `FinEdu-menu.png` / `FinEdu-effort.png`（UI 变更后由 A/E 统一重截）、`THIRD_PARTY_NOTICES.md`（移植范围/许可说明变更时同步）。
 
 **并行操作纪律**
 - 构建：先关掉正在运行的 `FinEduApp.exe`；`dotnet build` 串行执行（输出目录文件锁）。构建完再启动 app。

@@ -6,6 +6,11 @@
 
 ### 新增
 
+- 回复中展示 **思考过程（reasoning）**，可点击表头展开/收起：
+  - 后端读取上游 `message.reasoning_content`，先做密钥脱敏再截断到 12000 字符（`REASONING_LIMIT`/`REASONING_CLIPPED`），随 `GET /jobs` 的 `reasoning` 字段下发；上游未返回或思考被关闭时为空字符串。
+  - 新增 `desktop/ThinkingPanel.xaml`（`.cs`）：折叠条显示「思考过程 · N 字 · 已收起/已展开」，正文限高 220px 内滚动，内层滚到头时把滚轮转发给外层；文本为空时整条隐藏，调用方直接绑定可空字符串即可。
+  - 单次任务在结果区顶部显示一个共享面板（切换任务或进入对话时清空，避免残留上一任务的思考）；知识答疑给每个 AI 气泡各配一个独立面板，展开互不影响。面板内容变化时自动收起，同一内容的轮询重渲染保持用户当前的展开状态。
+  - 思考内容不进入「复制结果」「复制对话」，不进入多轮 `history`，也不写入会话记录。
 - 结果区与知识答疑对话气泡加入本地离线 **Markdown 与 LaTeX 数学公式渲染**：
   - 新增 `desktop/MarkdownView.xaml`（`.cs`）、`desktop/MarkdownRenderer.cs`、`desktop/LatexRenderer.cs`，引入 NuGet 依赖 `Markdig 1.6.0` 与 `WpfMath 2.1.0`。
   - 支持标题（H1–H6）、加粗/斜体/删除线、行内代码胶囊、有序/无序与任务列表、引用块、圆角 GFM 表格（支持列对齐与横向滚动）、带语言标头与「复制」按钮的代码块、分割线。
@@ -17,10 +22,12 @@
 
 - 更新后端系统提示词 `SYSTEM_SUFFIX`（`backend/agent.py` 及对应测试 `tests/test_service.py`），引导模型使用清晰的中文 Markdown（含表格、代码块）与 LaTeX 公式作答。
 - 重截多轮对话预览图 `FinEdu-chat.png` 以展示 Markdown 代码块、深青气泡内反色 LaTeX 与块级数学公式效果。
+- 结果区布局改为「思考面板 / 正文」两行并按内容自适应；新增 2 项离线测试（思考透传与脱敏、长度上限与缺省），测试总数 28 → 30。
 
 ### 文档
 
 - 更新 `THIRD_PARTY_NOTICES.md`（补充 Markdig 与 WpfMath / XamlMath.Shared 许可声明）、`README.md` 与 `HANDOVER.md`。
+- 补充思考过程的文件清单、`/jobs` 契约与 UIA 约定（`README.md`、`HANDOVER.md`）。
 
 ## [0.3.0] - 2026-12-16
 
