@@ -102,7 +102,10 @@ try {
 - **开始**：直接说出学习目标、可用时间和薄弱章节，或点击输入框上方的快捷示例「开始目标诊断」「生成周计划」「今日学习卡」「主动回忆」「帮我批改」「周复盘」；在消息开头写上 `【目标诊断】`、`【周计划】`、`【每日学习】`、`【主动回忆】`、`【批改归档】`、`【周复盘】` 前缀即可指定当前步骤。首次使用通常先做 5–10 道诊断题，再定周计划。
 - **七步闭环**：目标诊断（诊断题、画像与基线）→ 周计划（先给草案，你确认后写入）→ 每日学习（学习卡与今日任务）→ 主动回忆（先出题、不给答案）→ 批改归档（按四维 Rubric 评分、归因并记错题与复习日期）→ 间隔复习（到期错题先回忆再重做）→ 周复盘（统计完成率、正确率与薄弱点，生成周报）。提问遵循「先提示、后讲解」：先给 1 级提示，仍卡住再逐步讲解，不直接代写可抄的答案。
 - **学习档案**：由 AI 通过隐藏指令自动读写，没有手动编辑界面；请通过对话让教练更新。文件位于 `%LOCALAPPDATA%\FinEduApp\workspaces\student\study-coach\`：`profile.md`（学习者画像：目标、可用时间、基线分、掌握度、薄弱点与学习约定）、`plan\plan.md`（周计划）、`progress\progress.json`（周次、连续学习天数、任务与知识点掌握度）、`mistakes\mistakes.csv`（错题本：日期、知识点、题干、作答、正确答案、错因、复习阶段与下次复习日期；带 BOM 的 UTF-8，可直接用 Excel 打开）与 `reports\<YYYY-Www>.md`（周报，最多保留最近 12 份）。
-- **查看与导出**：在学习教练模式下点击窗口顶部标题旁的「学习档案」按钮，打开档案窗口（`student` 的其它模式与教师界面不显示该按钮）。可切页查看学习方法论（Skill 正文）、学习者画像、周计划、进度、错题本与周报；周报可点「查看」在应用内预览，或点「导出 Word」在 `reports\` 下生成同名 `.docx`；也可「打开档案文件夹」。
+- **查看与导出**：在学习教练模式下点击标题旁的「学习档案」按钮，学习档案视图会在主窗口内打开（不另开窗口；`student` 的其它模式与教师界面不显示该按钮），点「返回学习教练」回到对话。可切页查看学习方法论（Skill 正文）、学习者画像、周计划、进度、错题本与周报；周报可点「查看」在主窗口内嵌预览（点「返回周报列表」回到列表），或点「导出 Word」在 `reports\` 下生成同名 `.docx`；也可「打开档案文件夹」。
+
+![学习档案：主窗口内的周报页签](FinEdu-archive.png)
+
 - **先确认再写入**：周计划与周报会先在正文里给出草案或大纲，等你确认（或明确要求直接生成）后才写入档案；学习卡、批改结果、错题与进度等可直接更新，教练会在正文用「已更新：……」说明。
 - **不会显示隐藏指令**：教练写档案时在回答末尾输出的 `FINEDU_STUDY:{…}` 行会被后端剥离，不会出现在正文、复制内容或导出文件中；档案路径与 JSON 也不会直接展示给你。
 - **学习档案 ≠ 学习记忆**：学习档案是学习教练专用的工作区文件（画像、计划、进度、错题、周报），只有学习教练读写；学习记忆是内嵌 MCP 记忆库（偏好/薄弱点/目标/笔记），只在知识答疑与练习生成时注入，并由答疑、练习与作业点评自动记录。**学习教练不读取也不写入学习记忆，学习记忆也不会被注入教练提示词**，学习档案不参与记忆注入。
@@ -198,7 +201,7 @@ try {
 | `account.json` | 首次运行自动创建，保存两个演示账户的名称、随机盐和 PBKDF2-HMAC-SHA256 口令哈希。旧版单 `admin` 账户文件会自动迁移。 |
 | `secret.dpapi` | 保存一份加密的 DeepSeek 密钥。使用 Windows 当前用户的 DPAPI 和由登录口令、账户盐派生的附加数据保护。旧版 `key.dpapi` 不再读取。 |
 | `workspaces\student\learning.sqlite3` | 学习工作区。成绩详情、评价和每条学习记忆内容分别由 Windows DPAPI 结合学生账户盐保护，轮次编号、记忆时间等索引未加密；旧版 500 字学习记忆首次打开时迁移为一条「笔记」（旧记录保留但不再读取）；AI 自动记录的记忆（来源「模型记忆」）与作业点评自动薄弱点（来源「作业点评」）也保存在此。重建账户文件或更换 Windows 用户可能导致内容无法读取。 |
-| `workspaces\student\study-coach\` | 学习教练的学习档案（仅 `student`）。由 AI 通过隐藏指令自动读写，没有手动编辑界面：`profile.md`（学习者画像）、`plan\plan.md`（周计划）、`progress\progress.json`（周次、连续学习天数、任务与掌握度）、`mistakes\mistakes.csv`（错题本，UTF-8 带 BOM，Excel 友好）与 `reports\<YYYY-Www>.md`（周报，最多保留 12 份；从档案窗口导出的同名 `.docx` 也保存在 `reports\`）。档案不保存聊天记录，不参与学习记忆注入。 |
+| `workspaces\student\study-coach\` | 学习教练的学习档案（仅 `student`）。由 AI 通过隐藏指令自动读写，没有手动编辑界面：`profile.md`（学习者画像）、`plan\plan.md`（周计划）、`progress\progress.json`（周次、连续学习天数、任务与掌握度）、`mistakes\mistakes.csv`（错题本，UTF-8 带 BOM，Excel 友好）与 `reports\<YYYY-Www>.md`（周报，最多保留 12 份；从学习档案视图导出的同名 `.docx` 也保存在 `reports\`）。档案不保存聊天记录，不参与学习记忆注入。 |
 | `deliveries\` | 练习生成交付文件。每次成功生成写入 `.md`、`.docx` 和分页 `.png`；不会自动清理，可手动删除。 |
 
 **同一个 Windows 用户下只有一份 `secret.dpapi`，并非每个演示账户各存一份。** 登录时，非空的 `FINEDU_DEEPSEEK_KEY` 优先；格式有效时会尝试用当前账户重新加密并覆盖密文。没有变量时才尝试解开已有密文。因此，切换账户后可能需要重新提供密钥。变量格式错误时不会回退到旧密文。
@@ -246,8 +249,8 @@ try {
 | 学习记忆会发给 AI 吗，会记录什么 | 只有知识答疑和练习生成会携带按规则选出的记忆条目（最多 20 条），作业点评不携带。记忆由 AI 自动记录，只保存在本机；请勿在提问或作答中填写姓名、联系方式等个人信息，AI 也被要求不要记录这类信息。 |
 | 找不到「学习教练」或「学习档案」 | 学习教练仅 `student` 可用：用 `student` 登录后在模式栏选择「学习教练」；「学习档案」按钮只在该模式显示。教师界面没有入口，接口也会拒绝。 |
 | 学习教练和知识答疑有什么区别 | 知识答疑围绕当前问题多轮追问并参考学习记忆；学习教练按固定「学习方法论 Skill」走七步学习闭环，回答前后自动读取和更新学习档案，不读取学习记忆。 |
-| 学习档案在哪里，可以手动改吗 | 在 `%LOCALAPPDATA%\FinEduApp\workspaces\student\study-coach\`（也可在档案窗口点「打开档案文件夹」）。没有手动编辑界面，请直接告诉教练要更新什么；档案是本机普通文件，可自行备份，但不建议手改 `progress.json` 或 `mistakes.csv`（格式无效的行会被忽略）。 |
-| 周报在哪里看、怎么导出 Word | 在「学习教练」里完成周复盘并确认后，周报写入 `reports\<周>.md`；点「学习档案」→「周报」可查看，点「导出 Word」生成 `reports\<周>.docx`。若导出失败，请检查档案文件夹写入权限后重试。 |
+| 学习档案在哪里，可以手动改吗 | 在 `%LOCALAPPDATA%\FinEduApp\workspaces\student\study-coach\`（也可在学习档案视图点「打开档案文件夹」）。没有手动编辑界面，请直接告诉教练要更新什么；档案是本机普通文件，可自行备份，但不建议手改 `progress.json` 或 `mistakes.csv`（格式无效的行会被忽略）。 |
+| 周报在哪里看、怎么导出 Word | 在「学习教练」里完成周复盘并确认后，周报写入 `reports\<周>.md`；点「学习档案」→「周报」→「查看」可在主窗口内嵌预览（点「返回周报列表」回到列表），点「导出 Word」生成 `reports\<周>.docx`。若导出失败，请检查档案文件夹写入权限后重试。 |
 | 周计划或周报为什么还没写入档案 | 教练会先给草案，等你确认或明确要求直接生成后才写入；确认后如果仍未出现，可再发送「确认，写入档案」或打开档案文件夹查看。 |
 | 教练为什么不记得我的学习记忆 | 学习档案与学习记忆是分开的：学习教练只读写 `study-coach\` 下的档案，不读取也不写入 `learning.sqlite3`，教练提示词也不携带学习记忆；学习记忆仍用于知识答疑、练习生成与作业点评。 |
 | 学习教练会记录个人信息吗 | 学习档案保存在本机，并随每次教练请求发送给 DeepSeek；请不要在对话、题目、作答或档案中填写姓名、学校、联系方式、密钥等个人信息。提示词要求教练不写入这类信息，但 AI 生成内容仍需核对。 |
@@ -273,10 +276,10 @@ dotnet build desktop\FinEduApp.csproj -c Release
 # 登录界面回归（先关闭 FinEdu；使用临时数据目录，不继承 DeepSeek 密钥）
 powershell -NoProfile -File .\tests\ui_login.ps1
 
-# 登录 + 学生工作区/学习记忆 + 学习教练与学习档案 UIA 冒烟（无夹具首启：记忆空态无手动入口、教练欢迎区/示例/提示词回填 → 写入夹具后：教练欢迎区、学习档案六页签、周报预览/导出 Word、记忆查看/删除 → 重启保留与错题切换），并重截 FinEdu-student.png、FinEdu-workspace.png、FinEdu-coach.png
+# 登录 + 学生工作区/学习记忆 + 学习教练与学习档案 UIA 冒烟（无夹具首启：记忆空态无手动入口、教练欢迎区/示例/提示词回填 → 写入夹具后：教练欢迎区、主窗口内学习档案视图六页签、周报内嵌预览/导出 Word、记忆查看/删除 → 重启保留与错题切换），并重截 FinEdu-student.png、FinEdu-workspace.png、FinEdu-coach.png、FinEdu-archive.png
 powershell -NoProfile -File .\tests\ui_login.ps1 -StudyPreview
 
-# 可选：-UpdatePreviews 另重截 FinEdu-login.png、FinEdu-preview.png（也重截 FinEdu-student.png、FinEdu-workspace.png、FinEdu-coach.png）；-EvidenceDir <目录> 另存 15 张流程截图（01–04 学习记忆，05–15 学习教练/学习档案/周报）
+# 可选：-UpdatePreviews 另重截 FinEdu-login.png、FinEdu-preview.png（也重截 FinEdu-student.png、FinEdu-workspace.png、FinEdu-coach.png、FinEdu-archive.png）；-EvidenceDir <目录> 另存 16 张流程截图（01–04 学习记忆，05–16 学习教练/学习档案/周报/返回教练）
 
 # 启动桌面应用；无需另行启动 Uvicorn
 .\Start.cmd
@@ -296,7 +299,7 @@ powershell -NoProfile -File .\tests\ui_login.ps1 -StudyPreview
 | [文件交付](desktop/Delivery.cs) · [Word 独立排版](desktop/WorksheetDocx.cs) · [OMML 公式](desktop/LatexOmml.cs) · [PNG 分页](desktop/PngDocumentRenderer.cs) · [文档预览](desktop/DocumentWindow.xaml) | 练习生成交付包、独立 Word 排版与原生公式、A4 分页与内建 Markdown 预览窗口 |
 | [后端入口](backend/__main__.py) · [本机接口](backend/api.py) · [模型与调度](backend/agent.py) · [学习记忆服务](backend/memory.py) | 服务生命周期、请求校验、DeepSeek 调用和任务队列；进程内 MCP 记忆服务（`remember`/`recall`/`forget`/`overview`）、注入选条、模型自动记忆（隐藏指令解析/剥离/自动记录）；coach 任务与档案快照注入 |
 | [学习工作区存储](backend/workspace.py) · [学生工作区界面](desktop/StudentWorkspace.xaml) | 成绩、评价与学习记忆的 DPAPI 存储、旧 500 字笔记迁移；记忆列表与删除界面（无手动添加） |
-| [学习教练与学习档案后端](backend/study.py) · [学习方法论 Skill](backend/skills/study-coach/SKILL.md) · [学习档案窗口](desktop/StudyArchiveWindow.xaml) · [学习档案窗口逻辑](desktop/StudyArchiveWindow.xaml.cs) | 七步学习闭环 Skill 的加载与提示词构建、`FINEDU_STUDY:` 隐藏指令剥离/六种档案 op 校验与写入、`/study/archive` 读取；档案窗只读查看、周报预览与导出 Word、打开档案文件夹 |
+| [学习教练与学习档案后端](backend/study.py) · [学习方法论 Skill](backend/skills/study-coach/SKILL.md) · [学习档案视图](desktop/StudyArchiveView.xaml) · [学习档案视图逻辑](desktop/StudyArchiveView.xaml.cs) | 七步学习闭环 Skill 的加载与提示词构建、`FINEDU_STUDY:` 隐藏指令剥离/六种档案 op 校验与写入、`/study/archive` 读取；主窗口内学习档案视图只读查看、内嵌周报预览与导出 Word、打开档案文件夹 |
 | [学习教练测试](tests/test_study.py) · [学习记忆测试](tests/test_memory.py) · [学习工作区测试](tests/test_workspace.py) | 学习教练/学习档案 12 项、内嵌 MCP 学习记忆 18 项、学习工作区 6 项离线回归测试 |
 | [账户](backend/accounts.py) · [密钥存储](backend/vault.py) · [测试](tests/) | 本地认证、DPAPI 与回归测试 |
 

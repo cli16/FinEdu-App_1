@@ -135,6 +135,7 @@ public partial class MainWindow : Window
         History.ItemsSource = entries;
         Study.PreviewChanged += text => StudyPreview.Text = text;
         Study.Back += ShowTasks;
+        Archive.Back += ShowTasks;
         History.PreviewMouseLeftButtonDown += (_, _) => ShowTasks();
         foreach (var button in new[] { NewTaskButton, Account, Settings })
         {
@@ -315,6 +316,8 @@ public partial class MainWindow : Window
     private void ShowStudy(object sender, RoutedEventArgs e)
     {
         if (service.Username != "student") return;
+        Archive.Close();
+        Archive.Visibility = Visibility.Collapsed;
         TaskArea.Visibility = Visibility.Collapsed;
         Study.Visibility = Visibility.Visible;
         Study.Refresh();
@@ -322,6 +325,8 @@ public partial class MainWindow : Window
 
     private void ShowTasks()
     {
+        Archive.Close();
+        Archive.Visibility = Visibility.Collapsed;
         Study.Visibility = Visibility.Collapsed;
         TaskArea.Visibility = Visibility.Visible;
     }
@@ -655,7 +660,10 @@ public partial class MainWindow : Window
         if (activeAccount != "student" || service.Username != "student") return;
         try
         {
-            new StudyArchiveWindow(service, lifetime.Token) { Owner = this }.ShowDialog();
+            TaskArea.Visibility = Visibility.Collapsed;
+            Study.Visibility = Visibility.Collapsed;
+            Archive.Visibility = Visibility.Visible;
+            Archive.Open(service, lifetime.Token);
         }
         catch (Exception ex)
         {

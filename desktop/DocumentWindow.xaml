@@ -28,7 +28,6 @@
                     <Button x:Name="CloseDocument" Style="{StaticResource Primary}" Content="关闭" Click="CloseClick" FontSize="12"
                             Padding="14,5" AutomationProperties.Name="关闭文档" AutomationProperties.AutomationId="DocumentClose"/>
                 </StackPanel>
-                <TextBlock x:Name="PreviewLabel" Text="Markdown 文档预览" FontSize="13" Foreground="{StaticResource Muted}" VerticalAlignment="Center"/>
             </DockPanel>
         </Border>
         <Border Background="#F3F6F6" Padding="18">

@@ -4,25 +4,6 @@ param([switch]$UpdatePreviews, [switch]$StudyPreview, [string]$EvidenceDir)
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
-if (-not ('FinEduUiAsync' -as [type])) {
-    # UIA Invoke on a button whose handler opens a modal dialog (学习档案 / 周报查看) blocks until the
-    # dialog closes. Invoke on a background thread so the script keeps driving the modal UI.
-    Add-Type -TypeDefinition @'
-using System;
-using System.Threading;
-using System.Windows.Automation;
-public static class FinEduUiAsync {
-    public static void Invoke(object pattern) {
-        var thread = new Thread(delegate() {
-            try { ((InvokePattern)pattern).Invoke(); }
-            catch { }
-        });
-        thread.IsBackground = true;
-        thread.Start();
-    }
-}
-'@ -ReferencedAssemblies ([System.Windows.Automation.AutomationElement].Assembly.Location), ([System.Windows.Automation.ControlType].Assembly.Location)
-}
 $repo = Split-Path $PSScriptRoot
 $exe = Join-Path $repo 'desktop\bin\Release\net8.0-windows\FinEduApp.exe'
 # Only a FinEduApp running from THIS checkout's build output conflicts with the test (another reviewer's
@@ -153,7 +134,7 @@ public class FinEduPreview {
 }
 
 function Save-Preview($name) {
-    if (!$UpdatePreviews -and !($StudyPreview -and $name -match 'FinEdu-(student|workspace|coach)\.png$')) { return }
+    if (!$UpdatePreviews -and !($StudyPreview -and $name -match 'FinEdu-(student|workspace|coach|archive)\.png$')) { return }
     Save-Shot (Join-Path $repo $name)
 }
 
@@ -161,12 +142,6 @@ function Save-Evidence($name) {
     if (!$EvidenceDir) { return }
     Start-Sleep -Milliseconds 150
     Save-Shot (Join-Path $EvidenceDir $name)
-}
-
-function Save-EvidenceWindow($name, $window) {
-    if (!$EvidenceDir) { return }
-    Start-Sleep -Milliseconds 150
-    Save-Shot (Join-Path $EvidenceDir $name) $window
 }
 
 function Is-Shown($id) {
@@ -210,82 +185,18 @@ function Assert-VisibleTextLike($pattern, $message) {
 }
 
 function Get-AppWindows {
-    # Owned modal windows (学习档案, 周报 · …) are descendants of the main window in this WPF app's
-    # UIA tree, not root children — search the desktop subtree for every Window of our process.
+    # The archive and report preview are in-window views now; this is only used to prove that no
+    # separate Window (学习档案 / 周报 · …) is ever created while they are open.
     $filter = [AndCondition]::new(
         [PropertyCondition]::new([AutomationElement]::ProcessIdProperty, $app.Id),
         [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::Window))
     return @([AutomationElement]::RootElement.FindAll([TreeScope]::Descendants, $filter))
 }
 
-function Wait-AppWindow([string]$pattern, $message) {
-    $deadline = [DateTime]::UtcNow.AddSeconds(25)
-    do {
-        if ($app.HasExited) { throw "Unexpected exit: $message" }
-        try {
-            foreach ($window in Get-AppWindows) {
-                if ($window.Current.Name -like $pattern -and $window.Current.BoundingRectangle.Width -gt 0) { return $window }
-            }
-        } catch [ElementNotAvailableException] { }
-        Start-Sleep -Milliseconds 100
-    } while ([DateTime]::UtcNow -lt $deadline)
-    throw "Timeout: $message"
-}
-
-function Wait-AppWindowGone([string]$pattern, $message) {
-    $deadline = [DateTime]::UtcNow.AddSeconds(10)
-    do {
-        try {
-            $open = @(Get-AppWindows | Where-Object { $_.Current.Name -like $pattern -and $_.Current.BoundingRectangle.Width -gt 0 })
-            if ($open.Count -eq 0) { return }
-        } catch [ElementNotAvailableException] { }
-        Start-Sleep -Milliseconds 100
-    } while ([DateTime]::UtcNow -lt $deadline)
-    throw "Timeout: $message"
-}
-
-function Find-WindowControl($window, [string]$id) {
-    $condition = [PropertyCondition]::new([AutomationElement]::AutomationIdProperty, $id)
-    $window.FindFirst([TreeScope]::Descendants, $condition)
-}
-
-function Click-Window($window, [string]$id) {
-    $control = Find-WindowControl $window $id
-    if (!$control) { throw "Missing window control: $id" }
-    $control.GetCurrentPattern([InvokePattern]::Pattern).Invoke()
-}
-
-function Click-Async($id) {
-    $control = Find-Control $id
-    if (!$control) { throw "Missing control: $id" }
-    [FinEduUiAsync]::Invoke($control.GetCurrentPattern([InvokePattern]::Pattern))
-}
-
-function Click-WindowAsync($window, [string]$id) {
-    $control = Find-WindowControl $window $id
-    if (!$control) { throw "Missing window control: $id" }
-    [FinEduUiAsync]::Invoke($control.GetCurrentPattern([InvokePattern]::Pattern))
-}
-
-function Wait-WindowControl($window, [string]$id, $message) {
-    $deadline = [DateTime]::UtcNow.AddSeconds(15)
-    do {
-        try {
-            $control = Find-WindowControl $window $id
-            if ($control) {
-                $rect = $control.Current.BoundingRectangle
-                if ($rect.Width -gt 0 -and $rect.Height -gt 0 -and !$control.Current.IsOffscreen) { return $control }
-            }
-        } catch [ElementNotAvailableException] { }
-        Start-Sleep -Milliseconds 100
-    } while ([DateTime]::UtcNow -lt $deadline)
-    throw "Timeout: $message"
-}
-
 # MarkdownView (UserControl → FlowDocumentScrollViewer) is exposed to UIA as ONE Custom element whose
 # Name is the whole raw markdown document; regular TextBlocks are Text elements. Archive/report bodies
-# are MarkdownView, so window text helpers scan EVERY descendant's Name and keep only elements that
-# are actually laid out on screen (a collapsed page has zero-size / offscreen elements).
+# are MarkdownView, so the window text helpers below scan EVERY descendant's Name (pass the main window)
+# and keep only elements that are actually laid out on screen (a collapsed page has zero-size / offscreen elements).
 function Find-WindowText($window, [string]$name) {
     try {
         foreach ($element in $window.FindAll([TreeScope]::Descendants, [Condition]::TrueCondition)) {
@@ -576,97 +487,172 @@ try {
     Save-Preview 'FinEdu-coach.png'
     Save-Evidence '05-coach-welcome.png'
 
-    # Learning archive: default tab (reports when a weekly report exists), six tabs, report view, Word export.
-    Click-Async StudyArchiveButton
-    $archive = Wait-AppWindow '学习档案' 'study archive window'
-    $null = Wait-WindowControl $archive 'ArchiveReportView_2026-W51' 'archive default reports tab'
-    if (!(Find-WindowControl $archive 'ArchiveTab_reports')) { throw 'Missing archive tab: reports.' }
-    if ((Find-WindowText $archive '2026-W51 学习周报') -eq $null) { throw 'Archive report row title missing.' }
-    Assert-WindowTextAbsent $archive '*基线分*' 'Profile rendered on the default reports tab.'
-    Save-EvidenceWindow '06-archive-reports-default.png' $archive
-
-    Click-Window $archive 'ArchiveTab_skill'
-    Assert-WindowTextLike $archive '*学习闭环教练*' 'Skill body missing.'
-    Assert-WindowTextLike $archive '*批改 Rubric*' 'Skill body rubric missing.'
-    Assert-WindowTextLike $archive '*文件更新规则*' 'Skill body update rules missing.'
-    Start-Sleep -Milliseconds 250
-    Save-EvidenceWindow '07-archive-skill.png' $archive
-
-    Click-Window $archive 'ArchiveTab_profile'
-    Assert-WindowTextLike $archive '*提高初二数学成绩*' 'Profile markdown missing.'
-    Assert-WindowTextLike $archive '*基线分：62 分*' 'Profile baseline missing.'
-    Start-Sleep -Milliseconds 250
-    Save-EvidenceWindow '08-archive-profile.png' $archive
-
-    Click-Window $archive 'ArchiveTab_plan'
-    Assert-WindowTextLike $archive '*2026-W51 周计划*' 'Plan markdown missing.'
-    Assert-WindowTextLike $archive '*分配律专项练习*' 'Plan task missing.'
-    Start-Sleep -Milliseconds 250
-    Save-EvidenceWindow '09-archive-plan.png' $archive
-
-    Click-Window $archive 'ArchiveTab_progress'
-    Assert-WindowTextEquals $archive '本周 2026-W51  ·  连续学习 4 天  ·  本周任务 2 项（已完成 1 项）' 'Progress summary mismatch.'
-    Assert-WindowTextLike $archive '*分配律专项练习*' 'Progress task missing.'
-    Assert-WindowTextLike $archive '*一元一次方程错题重做*' 'Progress doing task missing.'
-    Assert-WindowTextLike $archive '*已完成*' 'Progress done status missing.'
-    Assert-WindowTextLike $archive '*进行中*' 'Progress doing status missing.'
-    Assert-WindowTextLike $archive '*80 分*' 'Progress score missing.'
-    Assert-WindowTextLike $archive '*62%*' 'Mastery 62% missing.'
-    Assert-WindowTextLike $archive '*78%*' 'Mastery 78% missing.'
-    Start-Sleep -Milliseconds 250
-    Save-EvidenceWindow '10-archive-progress.png' $archive
-
-    Click-Window $archive 'ArchiveTab_mistakes'
-    Assert-WindowTextLike $archive '*解不等式：2(x − 3) > 4*' 'Mistake question missing.'
-    Assert-WindowTextLike $archive '*错题 001*' 'Mistake id missing.'
-    Assert-WindowTextLike $archive '*错因：计算失误*' 'Mistake error type missing.'
-    Assert-WindowTextLike $archive '*我的作答：*x > 3.5*' 'Mistake my answer missing.'
-    Assert-WindowTextLike $archive '*正确答案：x > 5*' 'Mistake correct answer missing.'
-    Assert-WindowTextLike $archive '*第 2 阶段*下次复习 2026-12-20*' 'Mistake review plan missing.'
-    Start-Sleep -Milliseconds 250
-    Save-EvidenceWindow '11-archive-mistakes.png' $archive
-
-    Click-Window $archive 'ArchiveTab_reports'
-    Assert-WindowTextLike $archive '*2026-W51 学习周报*' 'Report row missing.'
-    Assert-WindowTextLike $archive '*reports/2026-W51.md*' 'Report path hint missing.'
-    Save-EvidenceWindow '12-archive-reports.png' $archive
-
-    Click-WindowAsync $archive 'ArchiveReportView_2026-W51'
-    $viewer = Wait-AppWindow '周报 · 2026-W51' 'report viewer window'
-    Assert-WindowTextLike $viewer '*2026-W51 学习周报*' 'Report viewer title missing.'
-    Assert-WindowTextLike $viewer '*完成率 50%*' 'Report viewer overview missing.'
-    Assert-WindowTextLike $viewer '*下周建议*' 'Report viewer suggestions missing.'
-    Assert-WindowTextLike $viewer '*学习周报 · 应用内预览*' 'Report viewer label missing.'
-    Start-Sleep -Milliseconds 250
-    Save-EvidenceWindow '13-report-view.png' $viewer
-    Click-Window $viewer 'DocumentClose'
-    Wait-AppWindowGone '周报 · 2026-W51' 'report viewer did not close'
-    $archive = Wait-AppWindow '学习档案' 'archive window after report view'
-
-    Click-Window $archive 'ArchiveReportExport_2026-W51'
+    # Learning archive is now an in-window view: default reports tab, six tabs, in-place report preview, Word export.
+    if (@(Get-AppWindows | Where-Object { $_.Current.Name -eq '学习档案' -or $_.Current.Name -like '周报 · *' }).Count -gt 0) {
+        throw 'Archive or report window exists before opening the archive view.'
+    }
+    Click StudyArchiveButton
     $null = Wait-For {
-        $status = Find-WindowControl $archive 'ArchiveStatus'
-        $status -and $status.Current.Name -eq '已导出 Word：reports/2026-W51.docx'
+        (Is-Shown ArchiveTab_reports) -and
+        (Is-Shown ArchiveReportView_2026-W51) -and
+        (Is-Shown StudyArchiveClose) -and
+        (Is-Shown StudyArchiveRefresh) -and
+        !(Is-Shown StudyArchiveButton) -and
+        @(Get-AppWindows | Where-Object { $_.Current.Name -eq '学习档案' -or $_.Current.Name -like '周报 · *' }).Count -eq 0
+    } 'embedded study archive'
+    if ((Find-Control StudyArchiveClose).Current.Name -ne '返回学习教练') { throw 'Archive close button is not 返回学习教练.' }
+    if ((Get-Root).Current.Name -eq '学习档案') { throw 'The main window was replaced by an archive window.' }
+    if (!(Find-WindowText $root '2026-W51 学习周报')) { throw 'Archive report row title missing.' }
+    Assert-WindowTextAbsent $root '*基线分*' 'Profile rendered on the default reports tab.'
+    Save-Preview 'FinEdu-archive.png'
+    Save-Evidence '06-archive-reports-default.png'
+
+    Click ArchiveTab_skill
+    Assert-WindowTextLike $root '*学习闭环教练*' 'Skill body missing.'
+    Assert-WindowTextLike $root '*批改 Rubric*' 'Skill body rubric missing.'
+    Assert-WindowTextLike $root '*文件更新规则*' 'Skill body update rules missing.'
+    Start-Sleep -Milliseconds 250
+    Save-Evidence '07-archive-skill.png'
+
+    Click ArchiveTab_profile
+    Assert-WindowTextLike $root '*提高初二数学成绩*' 'Profile markdown missing.'
+    Assert-WindowTextLike $root '*基线分：62 分*' 'Profile baseline missing.'
+    Start-Sleep -Milliseconds 250
+    Save-Evidence '08-archive-profile.png'
+
+    Click ArchiveTab_plan
+    Assert-WindowTextLike $root '*2026-W51 周计划*' 'Plan markdown missing.'
+    Assert-WindowTextLike $root '*分配律专项练习*' 'Plan task missing.'
+    Start-Sleep -Milliseconds 250
+    Save-Evidence '09-archive-plan.png'
+
+    Click ArchiveTab_progress
+    Assert-WindowTextEquals $root '本周 2026-W51  ·  连续学习 4 天  ·  本周任务 2 项（已完成 1 项）' 'Progress summary mismatch.'
+    Assert-WindowTextLike $root '*分配律专项练习*' 'Progress task missing.'
+    Assert-WindowTextLike $root '*一元一次方程错题重做*' 'Progress doing task missing.'
+    Assert-WindowTextLike $root '*已完成*' 'Progress done status missing.'
+    Assert-WindowTextLike $root '*进行中*' 'Progress doing status missing.'
+    Assert-WindowTextLike $root '*80 分*' 'Progress score missing.'
+    Assert-WindowTextLike $root '*62%*' 'Mastery 62% missing.'
+    Assert-WindowTextLike $root '*78%*' 'Mastery 78% missing.'
+    Start-Sleep -Milliseconds 250
+    Save-Evidence '10-archive-progress.png'
+
+    Click ArchiveTab_mistakes
+    Assert-WindowTextLike $root '*解不等式：2(x − 3) > 4*' 'Mistake question missing.'
+    Assert-WindowTextLike $root '*错题 001*' 'Mistake id missing.'
+    Assert-WindowTextLike $root '*错因：计算失误*' 'Mistake error type missing.'
+    Assert-WindowTextLike $root '*我的作答：*x > 3.5*' 'Mistake my answer missing.'
+    Assert-WindowTextLike $root '*正确答案：x > 5*' 'Mistake correct answer missing.'
+    Assert-WindowTextLike $root '*第 2 阶段*下次复习 2026-12-20*' 'Mistake review plan missing.'
+    Start-Sleep -Milliseconds 250
+    Save-Evidence '11-archive-mistakes.png'
+
+    Click ArchiveTab_reports
+    Assert-WindowTextLike $root '*2026-W51 学习周报*' 'Report row missing.'
+    Assert-WindowTextLike $root '*reports/2026-W51.md*' 'Report path hint missing.'
+    Save-Evidence '12-archive-reports.png'
+
+    # In-place report preview inside the main window (no 周报 window, no DocumentWindow).
+    Click ArchiveReportView_2026-W51
+    $null = Wait-For {
+        (Is-Shown ArchiveReportPreview) -and
+        (Is-Shown ArchiveReportBack) -and
+        (Find-Control ArchiveReportTitle).Current.Name -eq '周报 · 2026-W51' -and
+        (Find-Control ArchiveReportBody).Current.Name -like '*完成率 50%*' -and
+        (Find-Control ArchiveReportBody).Current.Name -like '*下周建议*' -and
+        (Find-WindowText $root '周报 · 2026-W51') -and
+        !(Is-Shown ArchiveReportView_2026-W51) -and
+        @(Get-AppWindows | Where-Object { $_.Current.Name -like '周报 · *' }).Count -eq 0
+    } 'embedded report preview'
+    if ((Find-Control ArchiveReportBody).Current.Name -notlike '*2026-W51 学习周报*') { throw 'Report preview body is not the weekly report markdown.' }
+    Save-Evidence '13-report-view.png'
+
+    Click ArchiveReportBack
+    $null = Wait-For {
+        (Is-Shown ArchiveReportView_2026-W51) -and
+        (Is-Shown ArchiveReportExport_2026-W51) -and
+        !(Is-Shown ArchiveReportPreview) -and
+        !(Find-WindowText $root '周报 · 2026-W51') -and
+        (Is-Shown ArchiveTab_reports)
+    } 'report list restored from preview'
+    Assert-WindowTextAbsent $root '*完成率 50%*' 'Report preview still visible after returning to the list.'
+    Assert-WindowTextAbsent $root '*下周建议*' 'Report suggestions still visible after returning to the list.'
+
+    # Switching tabs or refreshing from an open preview hides the preview and never leaves it behind.
+    Click ArchiveReportView_2026-W51
+    $null = Wait-For { (Is-Shown ArchiveReportPreview) -and (Find-WindowText $root '周报 · 2026-W51') } 'report preview reopened'
+    Click ArchiveTab_profile
+    Assert-WindowTextLike $root '*基线分：62 分*' 'Profile missing after switching tabs from the report preview.'
+    if (Is-Shown ArchiveReportPreview) { throw 'Report preview still visible after switching tabs.' }
+    Assert-WindowTextAbsent $root '*完成率 50%*' 'Report preview still visible after switching tabs.'
+    Click ArchiveTab_reports
+    $null = Wait-For { (Is-Shown ArchiveReportView_2026-W51) -and !(Is-Shown ArchiveReportPreview) -and (Find-Control StudyArchiveRefresh).Current.IsEnabled } 'reports tab after preview'
+    Click ArchiveReportView_2026-W51
+    $null = Wait-For { (Is-Shown ArchiveReportPreview) -and (Find-Control StudyArchiveRefresh).Current.IsEnabled } 'report preview before refresh'
+    Click StudyArchiveRefresh
+    $null = Wait-For {
+        try {
+            (Is-Shown ArchiveReportView_2026-W51) -and
+            (Is-Shown ArchiveReportExport_2026-W51) -and
+            !(Is-Shown ArchiveReportPreview) -and
+            (Find-Control StudyArchiveRefresh).Current.IsEnabled
+        } catch [ElementNotAvailableException] { $false }
+    } 'refresh from report preview restores the list'
+    if (Find-WindowText $root '周报 · 2026-W51') { throw 'Report preview title still visible after refresh.' }
+
+    Click ArchiveReportExport_2026-W51
+    $null = Wait-For {
+        try { (Find-Control ArchiveStatus).Current.Name -eq '已导出 Word：reports/2026-W51.docx' } catch [ElementNotAvailableException] { $false }
     } 'report Word export'
     $docx = Join-Path $data.FullName 'FinEduApp\workspaces\student\study-coach\reports\2026-W51.docx'
     $reportCheck = Assert-ReportDocx $docx
     Write-Output "Exported report docx: $($reportCheck.Length) bytes, $($reportCheck.Entries.Count) zip entries."
     Start-Sleep -Milliseconds 250
-    Save-EvidenceWindow '14-archive-exported.png' $archive
+    Save-Evidence '14-archive-exported.png'
 
-    Click-Window $archive 'StudyArchiveRefresh'
+    Click StudyArchiveRefresh
+    Start-Sleep -Milliseconds 250
     $null = Wait-For {
         try {
-            $refreshed = Find-WindowControl $archive 'ArchiveReportExport_2026-W51'
+            $refreshed = Find-Control ArchiveReportExport_2026-W51
             $refreshed -and $refreshed.Current.IsEnabled -and $refreshed.Current.BoundingRectangle.Width -gt 0 -and
-                (Find-WindowControl $archive 'StudyArchiveRefresh').Current.IsEnabled
+                (Find-Control StudyArchiveRefresh).Current.IsEnabled
         } catch [ElementNotAvailableException] { $false }
     } 'archive refresh'
-    if ((Find-WindowText $archive '2026-W51 学习周报') -eq $null) { throw 'Report row missing after refresh.' }
-    Save-EvidenceWindow '15-archive-refreshed.png' $archive
-    Click-Window $archive 'StudyArchiveClose'
-    Wait-AppWindowGone '学习档案' 'archive window did not close'
-    $null = Wait-For { (Find-Control StudyArchiveButton).Current.IsEnabled } 'main window re-enabled after archive'
+    if (!(Find-WindowText $root '2026-W51 学习周报')) { throw 'Report row missing after refresh.' }
+    Save-Evidence '15-archive-refreshed.png'
+
+    # Closing the archive from an open preview returns to the coach and leaves no preview state behind.
+    Click ArchiveReportView_2026-W51
+    $null = Wait-For { (Is-Shown ArchiveReportPreview) -and (Find-WindowText $root '周报 · 2026-W51') } 'report preview before closing archive'
+    Click StudyArchiveClose
+    $null = Wait-For {
+        try {
+            (Is-Shown CoachWelcomeTitle) -and
+            (Is-Shown StudyArchiveButton) -and
+            (Find-VisibleText '今天想怎么学？') -and
+            !(Is-Shown ArchiveTab_reports) -and
+            !(Is-Shown ArchiveReportPreview) -and
+            !(Is-Shown ArchiveReportView_2026-W51)
+        } catch [ElementNotAvailableException] { $false }
+    } 'return to coach from archive'
+    if (@(Get-AppWindows | Where-Object { $_.Current.Name -eq '学习档案' -or $_.Current.Name -like '周报 · *' }).Count -gt 0) { throw 'Archive or report window still open after returning to the coach.' }
+    Save-Evidence '16-archive-returned.png'
+
+    # Reopening the archive always re-reads and starts again on the report list, never the old preview.
+    Click StudyArchiveButton
+    $null = Wait-For {
+        try {
+            (Is-Shown ArchiveReportView_2026-W51) -and
+            (Is-Shown ArchiveTab_reports) -and
+            !(Is-Shown ArchiveReportPreview) -and
+            !(Is-Shown StudyArchiveButton)
+        } catch [ElementNotAvailableException] { $false }
+    } 'archive reopened on report list'
+    if (Find-WindowText $root '周报 · 2026-W51') { throw 'Stale report preview restored after reopening the archive.' }
+    Click StudyArchiveClose
+    $null = Wait-For { (Is-Shown CoachWelcomeTitle) -and (Is-Shown StudyArchiveButton) -and !(Is-Shown ArchiveTab_reports) } 'archive closed again'
 
     # Leaving coach mode hides the archive entry and restores the tutor conversation.
     $studentModes[0].GetCurrentPattern([SelectionItemPattern]::Pattern).Select()

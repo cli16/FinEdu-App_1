@@ -8,10 +8,11 @@ using System.Windows.Media;
 namespace FinEduApp;
 
 /// <summary>
-/// 学习档案窗口：学习方法论、学习者画像、周计划、进度、错题本与周报。
-/// 数据来自工作区 study-coach 目录（GET /study/archive）；周报可应用内查看或导出 Word。
+/// Embedded 学习档案 view (lives inside the main window's content column): 学习方法论、学习者画像、
+/// 周计划、进度、错题本与周报. Data comes from the workspace study-coach directory (GET /study/archive);
+/// a weekly report is previewed in place and can be exported as Word from the report list.
 /// </summary>
-public partial class StudyArchiveWindow : Window
+public partial class StudyArchiveView : UserControl
 {
     private static readonly Brush InkBrush = Hex("#172F39");
     private static readonly Brush MutedBrush = Hex("#5B727B");
@@ -26,21 +27,22 @@ public partial class StudyArchiveWindow : Window
     private static readonly Brush WarnSoft = Hex("#FBEDE8");
     private static readonly Brush ActiveTabBrush = Hex("#E3F2EF");
 
-    private readonly Backend service;
-    private readonly CancellationToken lifetime;
-    private readonly CancellationTokenSource closed = new();
     private readonly Dictionary<string, Button> tabButtons = new();
     private readonly string archiveDir;
+    private Backend? service;
+    private CancellationTokenSource? closed;
     private StudyArchiveSnapshot? snapshot;
     private string activeTab = "profile";
+    private int loadVersion;
     private bool busy;
     private bool exporting;
 
-    internal StudyArchiveWindow(Backend service, CancellationToken lifetime)
+    /// <summary>Raised after the view has closed itself because 返回学习教练 was clicked.</summary>
+    public event Action? Back;
+
+    public StudyArchiveView()
     {
         InitializeComponent();
-        this.service = service;
-        this.lifetime = lifetime;
         archiveDir = ResolveArchiveDirectory();
         tabButtons["skill"] = TabSkill;
         tabButtons["profile"] = TabProfile;
@@ -48,31 +50,70 @@ public partial class StudyArchiveWindow : Window
         tabButtons["progress"] = TabProgress;
         tabButtons["mistakes"] = TabMistakes;
         tabButtons["reports"] = TabReports;
-        Loaded += OnLoaded;
-        Closed += (_, _) => closed.Cancel();
     }
 
     // ---------------------------------------------------------------- lifecycle
 
-    private async void OnLoaded(object sender, RoutedEventArgs e)
+    /// <summary>Opens the archive: every open re-reads GET /study/archive and starts on the default tab.</summary>
+    internal void Open(Backend backend, CancellationToken lifetime)
     {
-        Loaded -= OnLoaded;
-        await LoadAsync(initial: true);
+        closed?.Cancel();
+        closed?.Dispose();
+        closed = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
+        var version = ++loadVersion;
+        service = backend;
+        snapshot = null;
+        activeTab = "profile";
+        busy = false;
+        exporting = false;
+        HideReportPreview();
+        ErrorPanel.Visibility = Visibility.Collapsed;
+        ContentScroll.Visibility = Visibility.Collapsed;
+        LoadingPanel.Visibility = Visibility.Visible;
+        ArchiveStatus.Text = "";
+        ArchiveErrorDetail.Text = "";
+        _ = LoadAsync(initial: true, version);
+    }
+
+    /// <summary>Cancels any read/export in flight and resets the view; safe to call repeatedly.</summary>
+    public void Close()
+    {
+        closed?.Cancel();
+        closed?.Dispose();
+        closed = null;
+        loadVersion++;
+        busy = false;
+        exporting = false;
+        service = null;
+        snapshot = null;
+        activeTab = "profile";
+        HideReportPreview();
+        LoadingPanel.Visibility = Visibility.Collapsed;
+        ErrorPanel.Visibility = Visibility.Collapsed;
+        ContentScroll.Visibility = Visibility.Collapsed;
+        ArchiveErrorDetail.Text = "";
+        ArchiveStatus.Text = "";
+        foreach (var button in tabButtons.Values) button.IsEnabled = true;
+        RefreshButton.IsEnabled = true;
     }
 
     private async void RefreshClick(object sender, RoutedEventArgs e)
     {
-        if (busy) return;
-        await LoadAsync(initial: snapshot == null);
+        if (busy || closed == null || service == null) return;
+        await LoadAsync(initial: snapshot == null, loadVersion);
     }
 
     private async void RetryClick(object sender, RoutedEventArgs e)
     {
-        if (busy) return;
-        await LoadAsync(initial: snapshot == null);
+        if (busy || closed == null || service == null) return;
+        await LoadAsync(initial: snapshot == null, loadVersion);
     }
 
-    private void CloseClick(object sender, RoutedEventArgs e) => Close();
+    private void CloseClick(object sender, RoutedEventArgs e)
+    {
+        Close();
+        Back?.Invoke();
+    }
 
     private void OpenFolderClick(object sender, RoutedEventArgs e)
     {
@@ -87,9 +128,12 @@ public partial class StudyArchiveWindow : Window
         }
     }
 
-    private async Task LoadAsync(bool initial)
+    private async Task LoadAsync(bool initial, int version)
     {
-        if (busy) return;
+        var cts = closed;
+        var backend = service;
+        if (busy || cts == null || backend == null || version != loadVersion) return;
+        var token = cts.Token;
         busy = true;
         RefreshButton.IsEnabled = false;
         foreach (var button in tabButtons.Values) button.IsEnabled = false;
@@ -98,32 +142,33 @@ public partial class StudyArchiveWindow : Window
         ContentScroll.Visibility = Visibility.Collapsed;
         try
         {
-            var data = await service.StudyArchive(lifetime);
-            if (closed.IsCancellationRequested || lifetime.IsCancellationRequested) return;
+            var data = await backend.StudyArchive(token);
+            if (version != loadVersion || token.IsCancellationRequested) return;
             snapshot = data ?? throw new ServiceError("学习档案返回为空。");
             RenderAll();
             ShowTab(initial ? DefaultTab(snapshot) : activeTab);
             LoadingPanel.Visibility = Visibility.Collapsed;
             ErrorPanel.Visibility = Visibility.Collapsed;
             ContentScroll.Visibility = Visibility.Visible;
+            ContentScroll.ScrollToVerticalOffset(0);
         }
         catch (OperationCanceledException)
         {
-            if (closed.IsCancellationRequested || lifetime.IsCancellationRequested) return;
+            if (version != loadVersion || token.IsCancellationRequested) return;
             ShowError(null);
             return;
         }
         catch (Exception ex)
         {
-            if (closed.IsCancellationRequested || lifetime.IsCancellationRequested) return;
+            if (version != loadVersion || token.IsCancellationRequested) return;
             ShowError(ex is ServiceError ? null : ex.Message);
             return;
         }
         finally
         {
-            busy = false;
-            if (!closed.IsCancellationRequested)
+            if (version == loadVersion)
             {
+                busy = false;
                 RefreshButton.IsEnabled = true;
                 foreach (var button in tabButtons.Values) button.IsEnabled = true;
             }
@@ -132,6 +177,7 @@ public partial class StudyArchiveWindow : Window
 
     private void ShowError(string? detail)
     {
+        HideReportPreview();
         LoadingPanel.Visibility = Visibility.Collapsed;
         ContentScroll.Visibility = Visibility.Collapsed;
         ErrorPanel.Visibility = Visibility.Visible;
@@ -140,25 +186,48 @@ public partial class StudyArchiveWindow : Window
         ArchiveStatus.Text = "";
     }
 
-    /// <summary>Opening a report in-app must never leave a half-drawn archive behind.</summary>
+    // ---------------------------------------------------------------- report preview (in place)
+
+    private void HideReportPreview()
+    {
+        ArchiveReportPreview.Visibility = Visibility.Collapsed;
+        ReportTitle.Text = "";
+        ReportBody.Text = "";
+    }
+
+    /// <summary>Shows the weekly report inside the archive view; never opens another window.</summary>
     private void ViewReport(StudyReport report)
     {
         var week = report.Week ?? "";
-        try
-        {
-            var viewer = DocumentWindow.ForReport(week, report.Markdown ?? "");
-            viewer.Owner = this;
-            viewer.ShowDialog();
-        }
-        catch (Exception)
-        {
-            ArchiveStatus.Text = "无法打开周报，请稍后再试。";
-        }
+        if (week.Length == 0) return;
+        SkillPage.Visibility = Visibility.Collapsed;
+        ProfilePage.Visibility = Visibility.Collapsed;
+        PlanPage.Visibility = Visibility.Collapsed;
+        ProgressPage.Visibility = Visibility.Collapsed;
+        MistakesPage.Visibility = Visibility.Collapsed;
+        ReportsPage.Visibility = Visibility.Collapsed;
+        ReportTitle.Text = "周报 · " + week;
+        ReportBody.Text = report.Markdown ?? "";
+        ArchiveReportPreview.Visibility = Visibility.Visible;
+        LoadingPanel.Visibility = Visibility.Collapsed;
+        ErrorPanel.Visibility = Visibility.Collapsed;
+        ContentScroll.Visibility = Visibility.Visible;
+        ContentScroll.ScrollToVerticalOffset(0);
+    }
+
+    private void ReportBackClick(object sender, RoutedEventArgs e)
+    {
+        if (snapshot == null) return;
+        HideReportPreview();
+        ShowTab(activeTab);
+        ContentScroll.ScrollToVerticalOffset(0);
     }
 
     private async Task ExportReportAsync(StudyReport report, Button button)
     {
-        if (exporting) return;
+        if (exporting || closed == null) return;
+        var version = loadVersion;
+        var token = closed.Token;
         var week = report.Week ?? "";
         if (week.Length == 0) return;
         exporting = true;
@@ -171,19 +240,22 @@ public partial class StudyArchiveWindow : Window
             Directory.CreateDirectory(dir);
             var path = Path.Combine(dir, week + ".docx");
             var bytes = await Task.Run(() => WorksheetDocx.BuildReport(week, markdown));
-            if (closed.IsCancellationRequested) return;
+            if (version != loadVersion || token.IsCancellationRequested) return;
             await File.WriteAllBytesAsync(path, bytes);
-            if (closed.IsCancellationRequested) return;
+            if (version != loadVersion || token.IsCancellationRequested) return;
             ArchiveStatus.Text = "已导出 Word：reports/" + week + ".docx";
         }
         catch (Exception)
         {
-            if (!closed.IsCancellationRequested) ArchiveStatus.Text = "导出 Word 失败，请检查学习档案文件夹。";
+            if (version == loadVersion && !token.IsCancellationRequested) ArchiveStatus.Text = "导出 Word 失败，请检查学习档案文件夹。";
         }
         finally
         {
-            exporting = false;
-            if (!closed.IsCancellationRequested) button.IsEnabled = true;
+            if (version == loadVersion)
+            {
+                exporting = false;
+                if (!token.IsCancellationRequested) button.IsEnabled = true;
+            }
         }
     }
 
@@ -205,6 +277,7 @@ public partial class StudyArchiveWindow : Window
     private void ShowTab(string key)
     {
         if (!tabButtons.ContainsKey(key)) key = "profile";
+        HideReportPreview();
         activeTab = key;
         SkillPage.Visibility = key == "skill" ? Visibility.Visible : Visibility.Collapsed;
         ProfilePage.Visibility = key == "profile" ? Visibility.Visible : Visibility.Collapsed;
