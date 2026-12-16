@@ -1,9 +1,10 @@
 using System.ComponentModel;
 using System.Windows;
+using System.Windows.Controls;
 
 namespace FinEduApp;
 
-/// <summary>Sign-in and account switching for the typed demo accounts (teacher, student).</summary>
+/// <summary>Account sign-in and account switching.</summary>
 public partial class LoginWindow : Window
 {
     private readonly Backend service;
@@ -17,7 +18,7 @@ public partial class LoginWindow : Window
         AccountBox.Text = current ?? "";
         Title = "FinEdu 账户登录";
         Headline.Text = "登录 FinEdu";
-        Hint.Text = "请输入账户名与密码。demo 账户：teacher / student，密码与账户名相同。";
+        Hint.Text = "请输入账户名与密码。";
         Loaded += (_, _) =>
         {
             if (AccountBox.Text.Length == 0) AccountBox.Focus();

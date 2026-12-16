@@ -21,7 +21,8 @@
   - 后端新增 `backend/accounts.py`：账户文件 `%LOCALAPPDATA%\FinEduApp\account.json` 只保存两个 demo 账户（`teacher`、`student`）的 **加盐 PBKDF2-HMAC-SHA256 哈希**（各 600000 次迭代、16 字节随机盐），不保存明文或可逆密文；首次启动自动创建，旧版单 `admin` 账户文件自动迁移为这两个 demo 账户；写入走临时文件 + 硬链接/原子替换，文件上限 8 KB，读取失败时标记 `loadError` 并不放行登录。
   - 新增 `/auth` 端点：`GET /auth/state`（返回 `accounts`）、`POST /auth/login?username=teacher|student`、`DELETE /auth/logout`；已移除 `POST /auth/setup`。口令请求体是 DPAPI(CurrentUser) 封装的 UTF-16LE 口令，不在回环套接字上明文传输；登录成功后签发只存在于后端内存、绑定账户名的 bearer 令牌（`X-FinEdu-Auth`），登出或后端重启即失效。
   - 鉴权在后端强制执行：除 `/auth/state`、`/auth/login` 外所有接口都要求 `X-FinEdu-Session` + `X-FinEdu-Auth`；按账户 60 秒内连续 5 次密码错误锁定登录；口令规则 1–128 位且不含控制字符；未知账户与错误密码返回同一文案「账号或密码不正确。」；错误文案固定为中文，不回显口令。
-  - 桌面端新增 `desktop/LoginWindow.xaml`（`.cs`）：每次启动显示「FinEdu 账户登录」，在「账户名」输入框输入 `teacher` 或 `student` 并输入密码（输入式账户，无下拉、无首次设置/二次确认）；启动时以模态窗口拦截，未登录不进入主界面，取消登录即退出应用。左下角显示当前登录账户（`已登录：teacher` / `已登录：student`），已登录时点击可在两个账户间切换或重连后重新登录。
+  - 桌面端新增 `desktop/LoginWindow.xaml`（`.cs`）：每次启动显示「FinEdu 账户登录」，在「账户名」输入框输入 `teacher` 或 `student` 并输入密码（输入式账户，无下拉、无首次设置/二次确认）；启动时以模态窗口拦截，未登录不进入主界面，取消登录即退出应用。左下角账户按钮显示内置用户头像与当前账户名（无障碍名称为 `已登录：teacher` / `已登录：student`），已登录时点击可在两个账户间切换或重连后重新登录。
+- 新增内置用户头像 `desktop/Assets/UserAvatar.png`（256×256 PNG，`<Resource>` 嵌入）：左下角账户按钮改为圆形头像 + 当前账户名；登录窗口提示不再展示 demo 账户名或口令（凭据说明见 `README.md`）。
 - 新增 `tests/test_auth.py`（10 项 = 9 项鉴权 + 1 项并发初始化）覆盖自动创建 teacher/student、密码与账户名一致才通过、未知账户/错误密码、仅存哈希与旧 admin 文件迁移、受保护接口、登出、口令规则 1–128、按账户失败锁定、重启后仍可登录、账户文件损坏。
 
 ### 变更
@@ -35,7 +36,7 @@
 - 结果区布局改为「思考面板 / 正文」两行并按内容自适应；新增 2 项离线测试（思考透传与脱敏、长度上限与缺省），测试总数 28 → 30。
 - **删除「DeepSeek 密钥设置」窗口**（`desktop/KeyWindow.*`）与后端 `PUT/DELETE /credential`：DeepSeek 密钥不再有界面入口，改为 **账户绑定的加密变量**——后端在登录时从环境变量 `FINEDU_DEEPSEEK_KEY` 读取（存在且有效则重新封装保存），否则解开已保存的密文；密文写入 `%LOCALAPPDATA%\FinEduApp\secret.dpapi`，用 DPAPI 加 **登录密码派生的熵**（PBKDF2，独立上下文）封装，没有正确密码即使同一 Windows 用户也解不开。密钥只在登录期间存在于后端内存，登出或后端重启即清除；环境变量变更需重启应用生效。
 - `/status` 去掉 `remembered` 字段，改为返回 `{configured, loadError, stored}`（`stored` 表示密钥已按账户加密保存，仅本次运行时为 false）；密钥来源变化会取消进行中的任务并清空模型目录；`backend/agent.py` 的 401 文案改为「密钥无效，请检查环境变量后重启。」。
-- 左下角「密钥设置」按钮改为账户按钮（`AutomationId=Account`）：显示 `已登录：<账户名>`（当前为 `teacher` / `student`），点击用于重连本地服务、重新登录或在两个 demo 账户间切换；`KeyState` 文案改为「已配置 · 账户绑定加密保存」/「尚未配置密钥（设置环境变量 FINEDU_DEEPSEEK_KEY 后重启）」/「密钥不可用，请检查环境变量 FINEDU_DEEPSEEK_KEY 后重启。」。
+- 左下角「密钥设置」按钮改为账户按钮（`AutomationId=Account`）：圆形内置头像 + 当前账户名（无障碍名称为 `已登录：<账户名>`），点击用于重连本地服务、重新登录或在两个 demo 账户间切换；`KeyState` 文案改为「已配置 · 账户绑定加密保存」/「尚未配置密钥（设置环境变量 FINEDU_DEEPSEEK_KEY 后重启）」/「密钥不可用，请检查环境变量 FINEDU_DEEPSEEK_KEY 后重启。」。
 - 既有 `tests/test_service.py`、`tests/test_framing.py` 同步到新凭据模型（登录时绑定密钥、移除 `/credential` 用例），新增「环境变量密钥按账户封装」「存储失败不影响本次会话」「解封失败报告 loadError」等用例；测试总数 30 → 42 → 43。
 
 ### 文档

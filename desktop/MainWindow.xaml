@@ -142,8 +142,30 @@
                 <Border Height="1" Background="#315056" Margin="0,0,0,16"/>
                 <TextBlock Text="DeepSeek API" FontFamily="Segoe UI" Foreground="White" FontWeight="SemiBold"/>
                 <TextBlock x:Name="KeyState" Text="正在连接本地服务…" TextWrapping="Wrap" Foreground="#BCD1D2" FontSize="12" Margin="0,5,0,12"/>
-                <Button x:Name="Account" Content="正在登录…" Click="OpenAccount" IsEnabled="False" Background="#21474E" BorderThickness="0" Foreground="White"
-                        ToolTip="本地服务断开或登录失效时，点击重新连接或重新登录"/>
+                <Button x:Name="Account" Click="OpenAccount" IsEnabled="False" Background="#21474E" BorderThickness="0" Foreground="White"
+                        Padding="10,7" ToolTip="当前登录账户；点击切换账户。本地服务断开或登录失效时，点击重新连接或重新登录"
+                        AutomationProperties.Name="正在登录…">
+                    <Button.Template>
+                        <ControlTemplate TargetType="Button">
+                            <Border x:Name="Surface" Background="{TemplateBinding Background}" CornerRadius="10" Padding="{TemplateBinding Padding}">
+                                <ContentPresenter HorizontalAlignment="Left" VerticalAlignment="Center"/>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="Background" Value="#2A5961"/></Trigger>
+                                <Trigger Property="IsPressed" Value="True"><Setter TargetName="Surface" Property="Opacity" Value="0.85"/></Trigger>
+                                <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Surface" Property="Opacity" Value="0.6"/></Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Button.Template>
+                    <StackPanel Orientation="Horizontal">
+                        <Ellipse Width="28" Height="28" RenderOptions.BitmapScalingMode="HighQuality">
+                            <Ellipse.Fill>
+                                <ImageBrush ImageSource="pack://application:,,,/Assets/UserAvatar.png" Stretch="UniformToFill"/>
+                            </Ellipse.Fill>
+                        </Ellipse>
+                        <TextBlock x:Name="AccountName" Margin="9,0,0,0" VerticalAlignment="Center" FontSize="14" FontWeight="SemiBold" Foreground="White" Text="正在登录…"/>
+                    </StackPanel>
+                </Button>
             </StackPanel>
         </Grid>
         <Grid Grid.Column="1" Margin="30,22,30,20">

@@ -5,6 +5,7 @@ using System.Text;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Threading;
@@ -215,7 +216,7 @@ public partial class MainWindow : Window
     private async Task<bool> EnsureStartedAsync()
     {
         if (status != null && !service.AuthLost) return true;
-        if (service.AuthLost) Account.Content = "登录已失效";
+        if (service.AuthLost) SetAccountState("登录已失效");
         loginCancelled = false;
         try
         {
@@ -227,7 +228,7 @@ public partial class MainWindow : Window
                 if (loginCancelled)
                 {
                     service.Stop();
-                    Account.Content = "未登录";
+                    SetAccountState("未登录");
                     KeyState.Text = "尚未登录，点击左下角账户重新登录。";
                     EmptyText.Text = "本地服务不可用，点击左下角账户重试";
                     Account.IsEnabled = true;
@@ -255,7 +256,7 @@ public partial class MainWindow : Window
         if (auth.Authenticated) return true;
         if (auth.LoadError)
         {
-            Account.Content = "未登录";
+            SetAccountState("未登录");
             KeyState.Text = "账户数据不可用，请检查本地账户文件。";
             Account.IsEnabled = true;
             RefreshInput();
@@ -274,7 +275,7 @@ public partial class MainWindow : Window
         {
             if (lifetime.IsCancellationRequested || status == null) return;
             status = null;
-            Account.Content = "未登录";
+            SetAccountState("未登录");
             ClearModels("本地服务已断开，点击左下角账户重试或重启应用。");
             Account.IsEnabled = true;
             KeyState.Text = "本地服务已断开，点击左下角账户重试或重启应用。";
@@ -284,11 +285,19 @@ public partial class MainWindow : Window
         });
     }
 
+    /// <summary>Shows the signed-in account as a built-in user avatar plus the account name.</summary>
+    private void SetAccountState(string text, string? automationName = null)
+    {
+        AccountName.Text = text;
+        AutomationProperties.SetName(Account, automationName ?? text);
+    }
+
     private Task ShowStatusAsync()
     {
         if (status == null) return Task.CompletedTask;
         Account.IsEnabled = true;
-        Account.Content = service.Username is { } name ? $"已登录：{name}" : "未登录";
+        if (service.Username is { } name) SetAccountState(name, $"已登录：{name}");
+        else SetAccountState("未登录");
         KeyState.Text = status.LoadError ? "密钥不可用，请检查环境变量 FINEDU_DEEPSEEK_KEY 后重启。" :
             !status.Configured ? "尚未配置密钥（设置环境变量 FINEDU_DEEPSEEK_KEY 后重启）" :
             status.Stored ? "已配置 · 账户绑定加密保存" : "已配置 · 仅本次运行（加密保存失败）";

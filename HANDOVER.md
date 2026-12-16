@@ -55,7 +55,7 @@ Get-Process FinEduApp -ErrorAction SilentlyContinue
 | `desktop/EffortSlider.cs` | 思考等级滑块控件：青蓝紫矢量波带 + 白色星芒旋钮；点击/拖动（拖动中实时预览档位与选中刻度，松手吸附提交）、键盘 `←`/`→`/`Home`/`End`；`EffortChosen` 回调；`SetState(options, currentEffort, enabled)` | 布局/视觉常量集中在顶部（当前 `PreferredHeight 82`、`TrackTop 10`、`TrackHeight 26`、`TicksCenterY 54`、`NameTop 66`、`KnobRadius 14`、`KnobCenterY 23` 等）；固定青蓝紫渐变（无家族主题/角色精灵/速度线）；改尺寸须同步 `ModelMenu.xaml` 的 `EffortControl.Height`、`ModelMenu.xaml.cs` 的 `EffortSurfaceWidth` 与 §7 轨道几何；参考 `THIRD_PARTY_NOTICES.md`，勿删 MIT 声明；`EffortSlider` 是 Grid，无 AutomationPeer，UIA 只能看到 `EffortName`（§8） |
 | `THIRD_PARTY_NOTICES.md` | 第三方来源、许可与修改说明（dsh-reasoning-effort MIT、Markdig BSD-2-Clause、WpfMath/XamlMath.Shared MIT + OFL-1.1） | 必须随仓库保留；新增 NuGet/开源依赖时同步 |
 | `desktop/Backend.cs` | 启动/握手/停子进程、HTTP 客户端、模型列表、账户认证（`StartAsync` 返回 `AuthState`；`AuthState` 含 `Accounts`、`Status`/`Login(username, password)`/`Logout`、`Username`/`AuthLost`、401 → `AuthRequired`）、口令 DPAPI 封装、`Exited` 事件、`Status`/`ModelInfo`/`JobInfo`/`ChatTurn`（`role`/`content`）记录、`Submit(..., history)` | 改接口字段必须同步 `backend/api.py` 与 `MainWindow.xaml.cs`；`history` 为空时不发送该字段；已无 `Configure`/`Forget`（密钥不再走 HTTP）、已无 `Setup`（`/auth/setup` 已移除） |
-| `desktop/LoginWindow.xaml` / `.xaml.cs` | 账户登录窗口「FinEdu 账户登录」：输入账户名（`AccountBox`，`teacher` / `student`）+ 密码；模态、取消即未登录 | 不要用 `PasswordBox.Password` 回读口令；口令经 `Backend.Login(username, password)` 以 DPAPI 封装后提交；无首次设置/确认框/下拉选择；`AutomationId` 见 §8 |
+| `desktop/LoginWindow.xaml` / `.xaml.cs` | 账户登录窗口「FinEdu 账户登录」：输入账户名（`AccountBox`，内置 demo 账户）+ 密码；界面不展示 demo 账户名或口令提示；模态、取消即未登录 | 不要用 `PasswordBox.Password` 回读口令；口令经 `Backend.Login(username, password)` 以 DPAPI 封装后提交；无首次设置/确认框/下拉选择；`AutomationId` 见 §8 |
 | `desktop/CaptionButtons.xaml` / `.xaml.cs` | 自绘标题栏按钮 + NativeWindow 命中测试（保证 Snap 布局、最大化可点） | 动窗口边缘/最大化前先读它和 `FitToWorkArea` |
 | `desktop/App.xaml` / `.xaml.cs` | 应用入口、共享画刷与按钮样式（`Primary` 等） | — |
 | `desktop/FinEduApp.slnx` | 解决方案文件（仅引用 `FinEduApp.csproj`），供 IDE / `dotnet build desktop\FinEduApp.slnx` 使用 | 项目文件增删时同步；发布构建入口仍是 csproj |
@@ -253,7 +253,7 @@ Set-Location 'C:\Users\akanexxxx\Documents\Project\FinEdu-App-main'
 | `BrandName` | 侧栏品牌文本 | 默认 `FinEdu` |
 | `VersionPillText` | 胶囊文本（`ALPHA`/`BETA`/其他大写） | 隐藏时 offscreen，需过滤 |
 | `KeyState` | `尚未配置密钥（设置环境变量 FINEDU_DEEPSEEK_KEY 后重启）` / `已配置 · 账户绑定加密保存` / `已配置 · 仅本次运行（加密保存失败）` / `密钥不可用，请检查环境变量 FINEDU_DEEPSEEK_KEY 后重启。` / 断开/读取失败提示 | 文本随后端/密钥状态变化 |
-| `Account` / `Run` / `Stop` / `Copy` | 账户按钮（`已登录：teacher` / `已登录：student`，未登录时 `未登录`、令牌失效时 `登录已失效`）/ 提交 / 取消 / 复制按钮 | `Run` 需配置密钥、选好模型且输入非空；`Account` 点击重连本地服务、重新登录，已登录时可在 `teacher` 与 `student` 间切换（原 `Settings` 密钥设置按钮已删除） |
+| `Account` / `Run` / `Stop` / `Copy` | 账户按钮（视觉为圆形内置头像 + 账户名 `AccountName`；无障碍名称 `已登录：teacher` / `已登录：student`，未登录时 `未登录`、令牌失效时 `登录已失效`；初始 `正在登录…`）/ 提交 / 取消 / 复制按钮 | `Run` 需配置密钥、选好模型且输入非空；`Account` 点击重连本地服务、重新登录，已登录时可在 `teacher` 与 `student` 间切换（原 `Settings` 密钥设置按钮已删除；头像为 `Ellipse`+`ImageBrush`，不在 UIA 树） |
 | `ModelPill` / `PillModel` / `PillEffort` | 输入区右下的模型与思考胶囊；`ModelPill` 为无障碍名称（`模型与思考设置：…`）与悬停提示，`PillModel`/`PillEffort` 为显示文本 | 无密钥时显示 `选择模型`；加载失败时显示 `模型列表不可用`；模型无档位时 `PillEffort` 隐藏；`PillModel.MaxWidth=190` |
 | `ModelRow` / `ModelValue` / `EffortRow` / `EffortValue` | 浮层主菜单两行入口；`ModelRow` 打开模型子视图，`EffortRow` 打开思考子视图（不足两档时禁用） | 主视图 Esc 关闭浮层，子视图 Esc 返回主菜单；选模型后浮层关闭，滑块提交后保持打开 |
 | `ModelsBack` / `RefreshModels` / `ModelOption_<id>` / `ModelsNotice` | 模型子视图：返回、刷新目录、`模型：<Name>` 行（Help 区分 `已选中`/`选择模型`）、提示或错误文案 | 刷新后停留在模型子视图；选中后浮层关闭；`RefreshModels` 在加载中/未配置时禁用 |
@@ -267,7 +267,7 @@ Set-Location 'C:\Users\akanexxxx\Documents\Project\FinEdu-App-main'
 | `ConversationScroll` / `ConversationList` / 气泡 `Body` | 对话滚动容器 / 气泡条目 / 每个气泡 `MarkdownView` | `Body` 现为 `MarkdownView`（`Compact=True`，`AutomationProperties.Name` 同步为原始文本；用户气泡设 `InvertSurface=True` 渲染反色白字公式，pending/error 设 `PlainMode=True`）；块级气泡内滚轮事件自动转发至 `ConversationScroll` |
 | 历史右键菜单（`Menu`/`MenuItem`） | 项：`重命名…`、`复制内容`、`删除…`、`清空全部历史…` | 原生 WPF ContextMenu，出现在主窗口 UIA 后代里（`MenuItem` 类型）；用真实右键或 `InvokePattern` 打开；右键行会原生改变 `History` 选中（预期）；右键空白区不弹；删除/清空确认是原生 MessageBox（`Window` 名称 `确认删除`/`确认清空`，按钮 `是(Y)`/`否(N)` 不在主窗树，需坐标或回车） |
 | 重命名窗口 | Window 标题 `重命名会话`；`Edit` `NameBox`（`AutomationProperties.Name=会话名称`）；`保存`/`取消`；`Error` 文本（空名时「名称不能为空。」） | `RenameWindow` 为独立 Window（`ShowInTaskbar=False`、`WindowStartupLocation=CenterOwner`）；预填当前标题，`NameBox` 最多 80 字符；保存后 `History` 条目文本与 `Entry.Title` 同步 |
-| 登录窗口 | `Window` 标题 `FinEdu 账户登录`；`Headline`/`Hint` 文本；账户名输入框 `Edit` `AccountBox`（`AutomationProperties.Name=账户名`）；密码框 `Password`；`Error` 文本；按钮 `CancelButton`、`LoginButton`（`登录`） | owned 窗口，从主窗口 UIA 后代查找；用 UIA `ValuePattern` 填账户名与口令做自动化；无首次设置/确认框/下拉/`AccountName`；未登录时账户按钮显示 `正在登录…`；取消登录会退出应用 |
+| 登录窗口 | `Window` 标题 `FinEdu 账户登录`；`Headline`/`Hint` 文本（`请输入账户名与密码。`，不展示 demo 凭据）；`AccountLabel`（`账户名`）；账户名输入框 `Edit` `AccountBox`（`AutomationProperties.Name=账户名`）；密码框 `Password`；`Error` 文本；按钮 `CancelButton`、`LoginButton`（`登录`） | owned 窗口，从主窗口 UIA 后代查找；用 UIA `ValuePattern` 填账户名与口令做自动化；无首次设置/确认框/下拉/头像/`AccountName`；未登录时账户按钮显示 `正在登录…`；取消登录会退出应用 |
 
 ## 9. 当前快照与已知限制
 
