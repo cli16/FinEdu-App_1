@@ -249,7 +249,7 @@ public partial class MainWindow : Window
         catch (Exception) when (lifetime.IsCancellationRequested) { return false; }
     }
 
-    /// <summary>Signs the bound admin account in; the dialog is modal so nothing else runs meanwhile.</summary>
+    /// <summary>Signs a demo account in; the dialog is modal so nothing else runs meanwhile.</summary>
     private async Task<bool> EnsureAuthenticatedAsync(AuthState auth)
     {
         if (auth.Authenticated) return true;
@@ -261,7 +261,7 @@ public partial class MainWindow : Window
             RefreshInput();
             return false;
         }
-        var dialog = new LoginWindow(service, auth.Initialized, lifetime.Token) { Owner = this };
+        var dialog = new LoginWindow(service, null, lifetime.Token) { Owner = this };
         if (dialog.ShowDialog() == true) return true;
         loginCancelled = true;
         return false;
@@ -288,7 +288,7 @@ public partial class MainWindow : Window
     {
         if (status == null) return Task.CompletedTask;
         Account.IsEnabled = true;
-        Account.Content = $"已登录：{service.Username ?? "admin"}";
+        Account.Content = service.Username is { } name ? $"已登录：{name}" : "未登录";
         KeyState.Text = status.LoadError ? "密钥不可用，请检查环境变量 FINEDU_DEEPSEEK_KEY 后重启。" :
             !status.Configured ? "尚未配置密钥（设置环境变量 FINEDU_DEEPSEEK_KEY 后重启）" :
             status.Stored ? "已配置 · 账户绑定加密保存" : "已配置 · 仅本次运行（加密保存失败）";
@@ -398,6 +398,19 @@ public partial class MainWindow : Window
         {
             if (!await EnsureStartedAsync() || status == null) return;
             await ShowStatusAsync();
+            return;
+        }
+        // A live session can switch between the two demo accounts; canceling keeps the current one.
+        try
+        {
+            var dialog = new LoginWindow(service, service.Username, lifetime.Token) { Owner = this };
+            if (dialog.ShowDialog() != true) return;
+            status = await service.Status(lifetime.Token);
+            await ShowStatusAsync();
+        }
+        catch (Exception ex) when (!lifetime.IsCancellationRequested)
+        {
+            KeyState.Text = ex is ServiceError ? ex.Message : "切换账户失败，请重试。";
         }
     }
 

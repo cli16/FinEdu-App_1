@@ -11,17 +11,16 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
 
-from .accounts import (AccountStore, AlreadyInitialized, Auth, InvalidPassword, Locked,
-                       NotInitialized, Unavailable, USERNAME, derive_secret_entropy,
-                       parse_password)
+from .accounts import (AccountStore, Auth, InvalidPassword, Locked, Unavailable,
+                       derive_secret_entropy, parse_password)
 from .agent import AgentError, Generation, Model, Scheduler, list_models
 from .vault import Vault, dpapi, valid_key
 
 # Account endpoints that answer before a bearer token exists.
-AUTH_FREE = ('/auth/state', '/auth/setup', '/auth/login')
+AUTH_FREE = ('/auth/state', '/auth/login')
 # The DeepSeek key has no UI: it comes from the environment and is sealed per account.
 SECRET_ENV = 'FINEDU_DEEPSEEK_KEY'
-PASSWORD_RULE = '密码长度需为 8–128 位，且不含控制字符。'
+PASSWORD_RULE = '密码长度需为 1–128 位，且不含控制字符。'
 ACCOUNT_UNAVAILABLE = '账户数据不可用，请检查本地账户文件。'
 
 
@@ -156,10 +155,10 @@ def create_app(token: str, vault: Vault, transport=None,
         value = vault.load(entropy)
         return value, value is not None
 
-    async def bind_secret(password: bytes) -> None:
+    async def bind_secret(username: str, password: bytes) -> None:
         """Seal or unseal the DeepSeek key with entropy derived from the account password."""
         nonlocal key, load_error, credential_revision, catalog, sealed
-        record = auth.record
+        record = auth.records.get(username)
         if record is None:
             return
         failed = stored = False
@@ -176,35 +175,22 @@ def create_app(token: str, vault: Vault, transport=None,
                 catalog = {}
             key, load_error, sealed = value, failed, stored
 
-    @api.post('/auth/setup', status_code=201)
-    async def setup(request: Request):
-        password = await read_password(request)
-        async with account_lock:
-            try:
-                token = await asyncio.get_running_loop().run_in_executor(pool, auth.setup, password)
-            except AlreadyInitialized:
-                raise HTTPException(409, '管理员账户已存在，请直接登录。') from None
-            except Unavailable:
-                raise HTTPException(503, ACCOUNT_UNAVAILABLE) from None
-            await bind_secret(password)
-            return {'token': token, 'username': USERNAME}
-
     @api.post('/auth/login')
     async def login(request: Request):
+        username = request.query_params.get('username', '')
         password = await read_password(request)
         async with account_lock:
             try:
-                token = await asyncio.get_running_loop().run_in_executor(pool, auth.login, password)
-            except NotInitialized:
-                raise HTTPException(409, '尚未设置管理员密码，请先设置。') from None
+                token = await asyncio.get_running_loop().run_in_executor(
+                    pool, auth.login, username, password)
             except InvalidPassword:
                 raise HTTPException(401, '账号或密码不正确。') from None
             except Locked:
                 raise HTTPException(429, '登录尝试过多，请稍后再试。') from None
             except Unavailable:
                 raise HTTPException(503, ACCOUNT_UNAVAILABLE) from None
-            await bind_secret(password)
-            return {'token': token, 'username': USERNAME}
+            await bind_secret(username, password)
+            return {'token': token, 'username': auth.username(token) or username}
 
     @api.delete('/auth/logout')
     async def logout(request: Request):

@@ -1,4 +1,4 @@
-"""The bound admin account: a salted one-way password hash, never a reversible secret."""
+"""Two built-in demo accounts (teacher, student): salted password hashes, never reversible secrets."""
 import base64
 import hashlib
 import json
@@ -8,14 +8,16 @@ import tempfile
 from pathlib import Path
 from time import monotonic
 
-USERNAME = 'admin'
+# Demo accounts: the password of each account is its own name. Only salted hashes are stored.
+ACCOUNTS = ('teacher', 'student')
+DEFAULT_PASSWORDS = {name: name for name in ACCOUNTS}
 ALGORITHM = 'pbkdf2_sha256'
 ITERATIONS = 600_000
 MIN_ITERATIONS = 100_000
 MAX_ITERATIONS = 5_000_000
 SALT_BYTES = 16
 HASH_BYTES = 32
-MIN_PASSWORD = 8
+MIN_PASSWORD = 1
 MAX_PASSWORD = 128
 MAX_ACCOUNT_BYTES = 8_192
 MAX_TOKENS = 8
@@ -26,14 +28,6 @@ SECRET_CONTEXT = b'finedu-secret-v1'
 
 class AccountError(Exception):
     """Account problems; the API maps each one to a fixed client message."""
-
-
-class AlreadyInitialized(AccountError):
-    pass
-
-
-class NotInitialized(AccountError):
-    pass
 
 
 class InvalidPassword(AccountError):
@@ -84,54 +78,82 @@ def _decode(value: object, size: int) -> bytes:
 
 
 class AccountStore:
-    """One JSON file with the admin password hash, written atomically."""
+    """One version-2 JSON file with the password hashes of both demo accounts, written atomically."""
 
     def __init__(self, path: Path | None = None):
         self.path = path or Path(os.environ['LOCALAPPDATA']) / 'FinEduApp' / 'account.json'
 
-    def load(self) -> dict | None:
+    def load(self) -> dict[str, dict] | None:
+        """Returns the records keyed by account name; None when missing or legacy single-account."""
         try:
             if self.path.stat().st_size > MAX_ACCOUNT_BYTES:
                 raise ValueError('Account file too large')
             raw = self.path.read_bytes()
         except FileNotFoundError:
             return None
-        record = json.loads(raw)
-        if (not isinstance(record, dict) or record.get('username') != USERNAME
-                or record.get('algorithm') != ALGORITHM):
-            raise ValueError('Unsupported account record')
-        iterations = record.get('iterations')
-        if type(iterations) is not int or not MIN_ITERATIONS <= iterations <= MAX_ITERATIONS:
-            raise ValueError('Unsupported iteration count')
-        return {'iterations': iterations,
-                'salt': _decode(record.get('salt'), SALT_BYTES),
-                'hash': _decode(record.get('hash'), HASH_BYTES)}
+        data = json.loads(raw)
+        if not isinstance(data, dict):
+            raise ValueError('Unsupported account file')
+        # A version-1 file held only the old single admin account; it is replaced by the two
+        # demo accounts on the next load instead of leaving the app unusable.
+        if data.get('version') == 1 or 'username' in data:
+            return None
+        if data.get('version') != 2 or not isinstance(data.get('accounts'), list):
+            raise ValueError('Unsupported account file')
+        records: dict[str, dict] = {}
+        for item in data['accounts']:
+            if not isinstance(item, dict) or item.get('algorithm') != ALGORITHM:
+                raise ValueError('Unsupported account record')
+            name = item.get('username')
+            if name not in ACCOUNTS or name in records:
+                raise ValueError('Unsupported account record')
+            iterations = item.get('iterations')
+            if type(iterations) is not int or not MIN_ITERATIONS <= iterations <= MAX_ITERATIONS:
+                raise ValueError('Unsupported iteration count')
+            records[name] = {'iterations': iterations,
+                             'salt': _decode(item.get('salt'), SALT_BYTES),
+                             'hash': _decode(item.get('hash'), HASH_BYTES)}
+        if set(records) != set(ACCOUNTS):
+            raise ValueError('Account file is incomplete')
+        return {name: records[name] for name in ACCOUNTS}
 
-    def initialize(self, password: bytes) -> None:
-        if self.path.exists():
-            raise AlreadyInitialized(USERNAME)
-        salt = secrets.token_bytes(SALT_BYTES)
-        digest = _derive(password, salt, ITERATIONS)
-        payload = json.dumps({
-            'version': 1, 'username': USERNAME, 'algorithm': ALGORITHM, 'iterations': ITERATIONS,
-            'salt': _encode(salt), 'hash': _encode(digest),
-        }, separators=(',', ':')).encode()
+    def ensure(self) -> dict[str, dict]:
+        """Loads the accounts, creating the two demo accounts when the file is missing or legacy."""
+        current = self.load()
+        if current is not None:
+            return current
+        legacy = self.path.exists()
+        accounts = []
+        for name in ACCOUNTS:
+            salt = secrets.token_bytes(SALT_BYTES)
+            digest = _derive(DEFAULT_PASSWORDS[name].encode('utf-8'), salt, ITERATIONS)
+            accounts.append({'username': name, 'algorithm': ALGORITHM, 'iterations': ITERATIONS,
+                             'salt': _encode(salt), 'hash': _encode(digest)})
+        payload = json.dumps({'version': 2, 'accounts': accounts}, separators=(',', ':')).encode()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = None
         try:
             with tempfile.NamedTemporaryFile(dir=self.path.parent, delete=False) as f:
                 tmp = Path(f.name)
                 f.write(payload)
-            try:
-                # A hard link refuses to overwrite, so two instances cannot both bind the account.
-                os.link(tmp, self.path)
-            except FileExistsError:
-                raise AlreadyInitialized(USERNAME) from None
-            except OSError:
-                os.replace(tmp, self.path)  # no hard links here: fall back to an atomic replace
+            if legacy:
+                # The old single-admin file cannot be used any more; replace it atomically.
+                os.replace(tmp, self.path)
+            else:
+                try:
+                    # A hard link refuses to overwrite, so two instances cannot both create the file.
+                    os.link(tmp, self.path)
+                except FileExistsError:
+                    pass
+                except OSError:
+                    os.replace(tmp, self.path)  # no hard links here: fall back to an atomic replace
         finally:
             if tmp is not None:
                 tmp.unlink(missing_ok=True)
+        records = self.load()
+        if records is None:
+            raise Unavailable()
+        return records
 
     def verify(self, record: dict, password: bytes) -> bool:
         return secrets.compare_digest(_derive(password, record['salt'], record['iterations']),
@@ -143,70 +165,67 @@ class Auth:
 
     def __init__(self, store: AccountStore):
         self.store = store
-        self.record: dict | None = None
+        self.records: dict[str, dict] = {}
         self.load_error = False
-        self.tokens: dict[str, float] = {}
-        self.failures: list[float] = []
+        self.tokens: dict[str, tuple[str, float]] = {}
+        self.failures: dict[str, list[float]] = {}
 
     def load(self) -> None:
         try:
-            self.record = self.store.load()
+            self.records = self.store.ensure()
             self.load_error = False
-        except (OSError, ValueError):
-            self.record = None
+        except (OSError, ValueError, Unavailable):
+            self.records = {}
             self.load_error = True
 
     @property
     def initialized(self) -> bool:
-        return self.record is not None
+        return bool(self.records)
+
+    @property
+    def accounts(self) -> list[str]:
+        return list(self.records)
 
     def state(self, token: bytes) -> dict:
         return {'initialized': self.initialized, 'authenticated': self.verify(token),
-                'loadError': self.load_error}
+                'loadError': self.load_error, 'accounts': self.accounts}
 
     def verify(self, token: bytes) -> bool:
         return any(secrets.compare_digest(token, known.encode('utf-8')) for known in self.tokens)
 
-    def setup(self, password: bytes) -> str:
-        if self.load_error:
-            raise Unavailable()
-        if self.record is not None:
-            raise AlreadyInitialized(USERNAME)
-        try:
-            self.store.initialize(password)
-            self.record = self.store.load()
-        except AlreadyInitialized:
-            self.load()  # another process created the account first; adopt its record
-            raise
-        except (OSError, ValueError):
-            raise Unavailable() from None
-        if self.record is None:
-            raise Unavailable()
-        return self._issue()
+    def username(self, token: bytes | str) -> str | None:
+        if isinstance(token, str):
+            token = token.encode('utf-8')
+        for known, (username, _) in self.tokens.items():
+            if secrets.compare_digest(token, known.encode('utf-8')):
+                return username
+        return None
 
-    def login(self, password: bytes) -> str:
+    def login(self, username: str, password: bytes) -> str:
         if self.load_error:
             raise Unavailable()
-        if self.record is None:
-            raise NotInitialized()
-        now = monotonic()
-        self.failures = [seen for seen in self.failures if now - seen < FAILURE_WINDOW]
-        if len(self.failures) >= MAX_FAILURES:
-            raise Locked()
-        if not self.store.verify(self.record, password):
-            self.failures.append(now)
+        record = self.records.get(username)
+        if record is None:
             raise InvalidPassword()
-        self.failures.clear()
-        return self._issue()
+        now = monotonic()
+        seen = [at for at in self.failures.get(username, []) if now - at < FAILURE_WINDOW]
+        self.failures[username] = seen
+        if len(seen) >= MAX_FAILURES:
+            raise Locked()
+        if not self.store.verify(record, password):
+            seen.append(now)
+            raise InvalidPassword()
+        self.failures[username] = []
+        return self._issue(username)
 
     def logout(self, token: bytes) -> None:
         for known in list(self.tokens):
             if secrets.compare_digest(token, known.encode('utf-8')):
                 del self.tokens[known]
 
-    def _issue(self) -> str:
+    def _issue(self, username: str) -> str:
         token = secrets.token_urlsafe(32)
-        self.tokens[token] = monotonic()
+        self.tokens[token] = (username, monotonic())
         while len(self.tokens) > MAX_TOKENS:
-            del self.tokens[min(self.tokens, key=self.tokens.get)]
+            del self.tokens[min(self.tokens, key=lambda known: self.tokens[known][1])]
         return token

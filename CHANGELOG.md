@@ -17,15 +17,16 @@
   - 支持行内（`$...$`、`\(...\)`）与独立块级（`$$...$$`、`\[...\]`）LaTeX 公式矢量渲染；预处理自动保护代码块与货币金额（如 `$100`）；归一化兼容 `aligned`/`align*`/`cases`/`bmatrix`/`vmatrix`/`Bmatrix`/`matrix`/`array`、`\dfrac`/`\mathbb`/`\mathbf`/`\operatorname`/`\implies`/`\iff`/`\overrightarrow` 及公式内中文；行内公式按数学轴对齐基线；独立公式支持横向滚动与右键复制 LaTeX 源码；超长或语法异常公式优雅降级为等宽源码。
   - 适配浅色 AI 气泡/结果区、深青用户气泡（反色白字公式）与错误红字纯文本三种主题；单行简单气泡自动收缩宽度，复杂块级气泡将垂直滚轮转发给外层对话滚动区；「复制结果」「复制对话」保持输出原始 Markdown 与 LaTeX 源码。
   - 安全边界：禁用 Markdown 远端图片自动拉取（占位文本），链接仅允许 `http://`/`https://`。
-- 新增 **demo 版账户系统（仅绑定一个 admin 账户）**：
-  - 后端新增 `backend/accounts.py`：账户文件 `%LOCALAPPDATA%\FinEduApp\account.json` 只保存 **加盐 PBKDF2-HMAC-SHA256 哈希**（600000 次迭代、16 字节随机盐），不保存明文或可逆密文；写入走临时文件 + `os.replace`，文件上限 8 KB，读取失败时标记 `loadError` 且不放行设置。
-  - 新增 `/auth` 端点：`GET /auth/state`、`POST /auth/setup`（首次设置密码，仅一次）、`POST /auth/login`、`DELETE /auth/logout`；口令请求体是 DPAPI(CurrentUser) 封装的 UTF-16LE 口令，不在回环套接字上明文传输；登录成功后签发只存在于后端内存的 bearer 令牌（`X-FinEdu-Auth`），登出或后端重启即失效。
-  - 鉴权在后端强制执行：除 `/auth/state`、`/auth/setup`、`/auth/login` 外所有接口都要求 `X-FinEdu-Session` + `X-FinEdu-Auth`；60 秒内连续 5 次密码错误锁定登录；密码规则 8–128 位且不含控制字符；错误文案固定为中文，不回显口令。
-  - 桌面端新增 `desktop/LoginWindow.xaml`（`.cs`）：首次运行显示「设置管理员密码」（需二次确认），已初始化后显示「FinEdu 账户登录」；启动时以模态窗口拦截，未登录不进入主界面，取消登录即退出应用。左下角显示当前登录账户（`已登录：admin`）。
-- 新增 `tests/test_auth.py`（9 项）覆盖首次绑定、仅存哈希、登录校验、受保护接口、登出、口令规则、失败锁定、重启后仍可登录、账户文件损坏。
+- 新增 **demo 版账户系统（内置 teacher / student 两个 demo 账户，输入式登录）**：
+  - 后端新增 `backend/accounts.py`：账户文件 `%LOCALAPPDATA%\FinEduApp\account.json` 只保存两个 demo 账户（`teacher`、`student`）的 **加盐 PBKDF2-HMAC-SHA256 哈希**（各 600000 次迭代、16 字节随机盐），不保存明文或可逆密文；首次启动自动创建，旧版单 `admin` 账户文件自动迁移为这两个 demo 账户；写入走临时文件 + 硬链接/原子替换，文件上限 8 KB，读取失败时标记 `loadError` 并不放行登录。
+  - 新增 `/auth` 端点：`GET /auth/state`（返回 `accounts`）、`POST /auth/login?username=teacher|student`、`DELETE /auth/logout`；已移除 `POST /auth/setup`。口令请求体是 DPAPI(CurrentUser) 封装的 UTF-16LE 口令，不在回环套接字上明文传输；登录成功后签发只存在于后端内存、绑定账户名的 bearer 令牌（`X-FinEdu-Auth`），登出或后端重启即失效。
+  - 鉴权在后端强制执行：除 `/auth/state`、`/auth/login` 外所有接口都要求 `X-FinEdu-Session` + `X-FinEdu-Auth`；按账户 60 秒内连续 5 次密码错误锁定登录；口令规则 1–128 位且不含控制字符；未知账户与错误密码返回同一文案「账号或密码不正确。」；错误文案固定为中文，不回显口令。
+  - 桌面端新增 `desktop/LoginWindow.xaml`（`.cs`）：每次启动显示「FinEdu 账户登录」，在「账户名」输入框输入 `teacher` 或 `student` 并输入密码（输入式账户，无下拉、无首次设置/二次确认）；启动时以模态窗口拦截，未登录不进入主界面，取消登录即退出应用。左下角显示当前登录账户（`已登录：teacher` / `已登录：student`），已登录时点击可在两个账户间切换或重连后重新登录。
+- 新增 `tests/test_auth.py`（10 项 = 9 项鉴权 + 1 项并发初始化）覆盖自动创建 teacher/student、密码与账户名一致才通过、未知账户/错误密码、仅存哈希与旧 admin 文件迁移、受保护接口、登出、口令规则 1–128、按账户失败锁定、重启后仍可登录、账户文件损坏。
 
 ### 变更
 
+- 登录窗改为输入式账户名（不再有首次设置/确认密码/下拉选择）；demo 账户固定为 `teacher`、`student`，密码与账户名相同。
 - 知识答疑改为上方连续对话、底部固定输入框。支持单条回答复制、回到最新、快捷示例和生成中停止；四种模式的底部 AI 与隐私提示居中显示。
 - 重新设计思考等级滑块：青蓝紫波带随档位改变波幅与流速，点击或按键时星芒圆钮从当前位置滑向目标并轻微回弹。拖动仍实时预览、松手提交；关闭系统动画时直接切档。
 - 思考档位和顺序以远端 `effort.supported_levels` 为准，不再额外添加「关闭」。前后端统一校验可选档位，刷新后若原选择失效则使用有效的远端默认档或第一档。
@@ -34,8 +35,8 @@
 - 结果区布局改为「思考面板 / 正文」两行并按内容自适应；新增 2 项离线测试（思考透传与脱敏、长度上限与缺省），测试总数 28 → 30。
 - **删除「DeepSeek 密钥设置」窗口**（`desktop/KeyWindow.*`）与后端 `PUT/DELETE /credential`：DeepSeek 密钥不再有界面入口，改为 **账户绑定的加密变量**——后端在登录时从环境变量 `FINEDU_DEEPSEEK_KEY` 读取（存在且有效则重新封装保存），否则解开已保存的密文；密文写入 `%LOCALAPPDATA%\FinEduApp\secret.dpapi`，用 DPAPI 加 **登录密码派生的熵**（PBKDF2，独立上下文）封装，没有正确密码即使同一 Windows 用户也解不开。密钥只在登录期间存在于后端内存，登出或后端重启即清除；环境变量变更需重启应用生效。
 - `/status` 去掉 `remembered` 字段，改为返回 `{configured, loadError, stored}`（`stored` 表示密钥已按账户加密保存，仅本次运行时为 false）；密钥来源变化会取消进行中的任务并清空模型目录；`backend/agent.py` 的 401 文案改为「密钥无效，请检查环境变量后重启。」。
-- 左下角「密钥设置」按钮改为账户按钮（`AutomationId=Account`）：显示 `已登录：admin`，点击用于重连本地服务或重新登录；`KeyState` 文案改为「已配置 · 账户绑定加密保存」/「尚未配置密钥（设置环境变量 FINEDU_DEEPSEEK_KEY 后重启）」/「密钥不可用，请检查环境变量 FINEDU_DEEPSEEK_KEY 后重启。」。
-- 既有 `tests/test_service.py`、`tests/test_framing.py` 同步到新凭据模型（登录时绑定密钥、移除 `/credential` 用例），新增「环境变量密钥按账户封装」「存储失败不影响本次会话」「解封失败报告 loadError」等用例；测试总数 30 → 42。
+- 左下角「密钥设置」按钮改为账户按钮（`AutomationId=Account`）：显示 `已登录：<账户名>`（当前为 `teacher` / `student`），点击用于重连本地服务、重新登录或在两个 demo 账户间切换；`KeyState` 文案改为「已配置 · 账户绑定加密保存」/「尚未配置密钥（设置环境变量 FINEDU_DEEPSEEK_KEY 后重启）」/「密钥不可用，请检查环境变量 FINEDU_DEEPSEEK_KEY 后重启。」。
+- 既有 `tests/test_service.py`、`tests/test_framing.py` 同步到新凭据模型（登录时绑定密钥、移除 `/credential` 用例），新增「环境变量密钥按账户封装」「存储失败不影响本次会话」「解封失败报告 loadError」等用例；测试总数 30 → 42 → 43。
 
 ### 文档
 

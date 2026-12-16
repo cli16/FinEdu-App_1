@@ -18,7 +18,7 @@ from backend.accounts import AccountStore
 from backend.api import create_app
 from backend.vault import dpapi
 
-PASSWORD = 'demo-admin-pass'
+PASSWORD = 'teacher'
 ENVELOPE = dpapi(PASSWORD.encode('utf-16-le'), decrypt=False)
 
 
@@ -58,12 +58,12 @@ class FramingTests(unittest.TestCase):
         if not cls.server.started:
             raise RuntimeError('uvicorn did not start')
         cls.port = cls.server.servers[0].sockets[0].getsockname()[1]
-        raw = raw_request(cls.port, 'POST', '/auth/setup', {
+        raw = raw_request(cls.port, 'POST', '/auth/login?username=teacher', {
             'X-FinEdu-Session': 'test-session',
             'Content-Length': str(len(ENVELOPE)),
         }, ENVELOPE)
-        if not raw.startswith(b'HTTP/1.1 201'):
-            raise RuntimeError('admin setup failed: ' + raw[:200].decode('latin1'))
+        if not raw.startswith(b'HTTP/1.1 200'):
+            raise RuntimeError('teacher login failed: ' + raw[:200].decode('latin1'))
         cls.token = json.loads(raw.split(b'\r\n\r\n', 1)[1])['token']
 
     @classmethod

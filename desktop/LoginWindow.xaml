@@ -13,11 +13,10 @@
         <StackPanel Margin="26,18,26,26">
             <TextBlock x:Name="Headline" Text="登录 FinEdu" FontSize="20" FontWeight="Bold"/>
             <TextBlock x:Name="Hint" Margin="0,8,0,16" Foreground="{StaticResource Teal}" TextWrapping="Wrap"/>
-            <TextBlock x:Name="AccountName" Text="账户：admin（已绑定）" Margin="0,0,0,6" FontSize="13" Foreground="{StaticResource Muted}"/>
-            <TextBlock x:Name="PasswordLabel" Text="密码" Margin="0,0,0,6" FontSize="13" Foreground="{StaticResource Muted}"/>
-            <PasswordBox x:Name="Password" MaxLength="128" Padding="10,9" PasswordChar="●" AutomationProperties.Name="管理员密码"/>
-            <TextBlock x:Name="ConfirmLabel" Text="确认密码" Margin="0,10,0,6" FontSize="13" Foreground="{StaticResource Muted}"/>
-            <PasswordBox x:Name="Confirm" MaxLength="128" Padding="10,9" PasswordChar="●" AutomationProperties.Name="确认管理员密码"/>
+            <TextBlock x:Name="AccountLabel" Text="账户名（teacher / student）" Margin="0,0,0,6" FontSize="13" Foreground="{StaticResource Muted}"/>
+            <TextBox x:Name="AccountBox" MaxLength="32" Padding="10,9" AutomationProperties.Name="账户名"/>
+            <TextBlock x:Name="PasswordLabel" Text="密码" Margin="0,12,0,6" FontSize="13" Foreground="{StaticResource Muted}"/>
+            <PasswordBox x:Name="Password" MaxLength="128" Padding="10,9" PasswordChar="●" AutomationProperties.Name="账户密码"/>
             <TextBlock x:Name="Error" Foreground="#AB391F" Margin="0,10,0,0" TextWrapping="Wrap"/>
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
                 <Button x:Name="CancelButton" Content="取消" IsCancel="True" Margin="0,0,10,0"/>

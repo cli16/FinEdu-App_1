@@ -17,7 +17,7 @@ from backend.api import SECRET_ENV, create_app
 from backend.vault import Vault, dpapi
 
 KEY = b'fake-unit-test-key'
-PASSWORD = 'demo-admin-pass'
+PASSWORD = 'teacher'
 SESSION = {'X-FinEdu-Session': 'test-session'}
 PROMPT = {'mode': 'quiz', 'prompt': '生成一道小学算术题', 'model': 'test-text-model', 'effort': 'none'}
 SYSTEM_SUFFIX = '优先用清晰的中文 Markdown（小标题、列表、表格、代码块）作答，数学公式使用 LaTeX（行内用 $...$，独立公式用 $$...$$）。对不确定的信息明确说明。'
@@ -40,17 +40,15 @@ class MemoryVault:
 
 
 async def sign_in(client, key=KEY):
-    """Bind the admin account and its DeepSeek key on a bare client, then attach the token."""
+    """Sign the demo teacher account in with its DeepSeek key, then attach the token."""
     envelope = dpapi(PASSWORD.encode('utf-16-le'), decrypt=False)
     with mock.patch.dict(os.environ):
         if key is None:
             os.environ.pop(SECRET_ENV, None)
         else:
             os.environ[SECRET_ENV] = key.decode()
-        r = await client.post('/auth/setup', content=envelope)
-        if r.status_code == 409:
-            r = await client.post('/auth/login', content=envelope)
-    if r.status_code not in (200, 201):
+        r = await client.post('/auth/login?username=teacher', content=envelope)
+    if r.status_code != 200:
         raise AssertionError(f'sign-in failed: {r.status_code} {r.text}')
     client.headers['X-FinEdu-Auth'] = r.json()['token']
 
@@ -453,7 +451,7 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
                          {'configured': True, 'loadError': False, 'stored': True})
         # An unusable environment value is refused instead of being stored.
         with mock.patch.dict(os.environ, {SECRET_ENV: 'short'}):
-            r = await self.client.post('/auth/login',
+            r = await self.client.post('/auth/login?username=teacher',
                                        content=dpapi(PASSWORD.encode('utf-16-le'), decrypt=False))
         self.assertEqual(r.status_code, 200)
         self.client.headers['X-FinEdu-Auth'] = r.json()['token']

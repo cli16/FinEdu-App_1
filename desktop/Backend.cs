@@ -12,7 +12,7 @@ using System.Text.Json.Serialization;
 namespace FinEduApp;
 
 internal record Status(bool Configured, bool LoadError, bool Stored);
-internal record AuthState(bool Initialized, bool Authenticated, bool LoadError);
+internal record AuthState(bool Initialized, bool Authenticated, bool LoadError, string[]? Accounts = null);
 internal record AuthSession(string Token, string Username);
 internal record ModelInfo(string Id, string Name, string[] Levels, string? DefaultLevel, int? Limit, int? ContextWindow)
 {
@@ -116,8 +116,8 @@ internal sealed class Backend : IDisposable
     public Task<JobInfo> Cancel(string id, CancellationToken ct) => Send<JobInfo>(HttpMethod.Delete, $"jobs/{id}", null, ct);
     public Task<Status> Status(CancellationToken ct) => Send<Status>(HttpMethod.Get, "status", null, ct);
     public Task<AuthState> AuthState(CancellationToken ct) => Send<AuthState>(HttpMethod.Get, "auth/state", null, ct);
-    public Task<AuthState> Setup(SecureString password, CancellationToken ct) => Authenticate("auth/setup", password, ct);
-    public Task<AuthState> Login(SecureString password, CancellationToken ct) => Authenticate("auth/login", password, ct);
+    public Task<AuthState> Login(string username, SecureString password, CancellationToken ct) =>
+        Authenticate("auth/login?username=" + Uri.EscapeDataString(username), password, ct);
 
     private async Task<AuthState> Authenticate(string path, SecureString password, CancellationToken ct)
     {
@@ -169,7 +169,8 @@ internal sealed class Backend : IDisposable
         using var request = new HttpRequestMessage(method, new Uri(origin!, path)) { Content = body };
         using var response = await http.SendAsync(request, ct).ConfigureAwait(false);
         // A wrong password on /auth/login is an ordinary 401; anywhere else it means the token is gone.
-        if (response.StatusCode == HttpStatusCode.Unauthorized && path != "auth/login")
+        if (response.StatusCode == HttpStatusCode.Unauthorized
+            && !path.StartsWith("auth/login", StringComparison.Ordinal))
         {
             authLost = true;
             throw new AuthRequired("登录已失效，请点击左下角账户重新登录。");

@@ -1,4 +1,4 @@
-"""The DeepSeek key is an account-bound variable: DPAPI plus entropy from the admin password."""
+"""The DeepSeek key is an account-bound variable: DPAPI plus entropy from the account password."""
 import ctypes as ct
 import os
 import tempfile
@@ -47,7 +47,7 @@ def valid_key(value: bytes) -> bool:
 
 
 class Vault:
-    """Holds the DeepSeek key of one account; the entropy comes from the admin password."""
+    """Holds the DeepSeek key of one account; the entropy comes from the signed-in account password."""
 
     def __init__(self, path: Path | None = None):
         self.path = path or Path(os.environ['LOCALAPPDATA']) / 'FinEduApp' / 'secret.dpapi'

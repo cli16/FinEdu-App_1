@@ -8,8 +8,8 @@
 - 产品：**FinEdu**（仓库文件夹仍叫 `FinEdu-App-main`，可执行文件/命名空间/数据目录仍是 `FinEduApp`，这是有意的兼容决定，不要改）。
 - 形态：Windows 桌面应用 = WPF（.NET 8，`desktop/`）+ 本机 FastAPI 子进程（Python 3.11+，`backend/`）。Python 子进程只监听 `127.0.0.1` 随机端口，由 WPF 启动并管理生命周期。
 - 功能：知识答疑（**多轮对话**：会话记录、对话气泡、追问带 `history`、失败/取消轮次不进入后续上下文、复制对话）/ 备课设计 / 练习生成 / 作业点评（后三种为**独立单次任务**）；对话气泡与单次结果均支持离线 **Markdown + LaTeX 数学公式渲染**；模型返回的**思考过程**以可折叠面板展示（单次任务共用一个、对话每轮各一个，点击表头展开/收起，思考不进入复制与上下文）；左侧记录支持右键「重命名… / 复制内容 / 删除… / 清空全部历史…」；可并行提交、排队、取消、复制结果；模型列表与思考档位从 DeepSeek `/models` 读取，生成请求不再写死 4096 tokens；思考档位用青蓝紫波带 + 白色星芒圆钮的滑块浮层选择（参考 dsh-reasoning-effort 浅色主题，C#/WPF 重写，MIT 声明见 `THIRD_PARTY_NOTICES.md`）。
-- 密钥：DeepSeek 密钥无界面入口，由后端在登录时从环境变量 `FINEDU_DEEPSEEK_KEY` 读取，用 DPAPI + 口令派生熵封装写入 `%LOCALAPPDATA%\FinEduApp\secret.dpapi`；前端从不读回密钥。账户：绑定单个 `admin`，口令只存加盐哈希，启动需登录。
-- 当前验证：**42 项离线自动化测试通过**（service 23、framing 5、metadata 5、auth 9）；构建 0 警告 0 错误；UI 侧另有本地 mock 服务的 UIA 冒烟（思考面板展开/收起、无思考模型不出面板、对话各轮独立，41 项断言；账户首次设置/错误口令/正确登录/取消退出/断线恢复，17 项断言）。真实 DeepSeek 联机验收独立进行，自动化使用模拟服务与假密钥。
+- 密钥：DeepSeek 密钥无界面入口，由后端在登录时从环境变量 `FINEDU_DEEPSEEK_KEY` 读取，用 DPAPI + 登录账户口令派生熵封装写入 `%LOCALAPPDATA%\FinEduApp\secret.dpapi`；前端从不读回密钥。账户：内置 `teacher`、`student` 两个 demo 账户（密码同账户名，输入式登录），口令只存加盐哈希，启动需登录。
+- 当前验证：**43 项离线自动化测试通过**（service 23、framing 5、metadata 5、auth 10）；构建 0 警告 0 错误；UI 侧另有本地 mock 服务的 UIA 冒烟（思考面板展开/收起、无思考模型不出面板、对话各轮独立，41 项断言；输入式双账户登录/切换/错误口令/环境变量密钥/断线恢复/对话与思考面板，49 项断言）。真实 DeepSeek 联机验收独立进行，自动化使用模拟服务与假密钥。
 - 构建前查看 `git status` 并关闭正在运行的 `FinEduApp.exe` 实例。
 
 ## 1. 路径与快速命令
@@ -54,16 +54,16 @@ Get-Process FinEduApp -ErrorAction SilentlyContinue
 | `desktop/ModelMenu.xaml` / `.xaml.cs` | 输入区右下的「模型与思考」胶囊与浮层菜单（模型/思考两行入口、模型列表与刷新、思考滑块宿主、恢复默认、主菜单/子视图与 Esc 层级） | 只做展示与事件回调（`ModelPicked`/`EffortPicked`/`ResetRequested`/`RefreshRequested`）；状态与 `/models` 请求在 `MainWindow.xaml.cs`；显式 `none`（关闭）不能被归一成默认档；浮层宽度按视图自适应（主菜单/模型 360、思考滑块 316，`MenuSurfaceWidth`/`EffortSurfaceWidth`）且右对齐胶囊；思考视图内嵌 `EffortSlider`，选档保持打开、选模型关闭；改 UIA id 同步 §8 |
 | `desktop/EffortSlider.cs` | 思考等级滑块控件：青蓝紫矢量波带 + 白色星芒旋钮；点击/拖动（拖动中实时预览档位与选中刻度，松手吸附提交）、键盘 `←`/`→`/`Home`/`End`；`EffortChosen` 回调；`SetState(options, currentEffort, enabled)` | 布局/视觉常量集中在顶部（当前 `PreferredHeight 82`、`TrackTop 10`、`TrackHeight 26`、`TicksCenterY 54`、`NameTop 66`、`KnobRadius 14`、`KnobCenterY 23` 等）；固定青蓝紫渐变（无家族主题/角色精灵/速度线）；改尺寸须同步 `ModelMenu.xaml` 的 `EffortControl.Height`、`ModelMenu.xaml.cs` 的 `EffortSurfaceWidth` 与 §7 轨道几何；参考 `THIRD_PARTY_NOTICES.md`，勿删 MIT 声明；`EffortSlider` 是 Grid，无 AutomationPeer，UIA 只能看到 `EffortName`（§8） |
 | `THIRD_PARTY_NOTICES.md` | 第三方来源、许可与修改说明（dsh-reasoning-effort MIT、Markdig BSD-2-Clause、WpfMath/XamlMath.Shared MIT + OFL-1.1） | 必须随仓库保留；新增 NuGet/开源依赖时同步 |
-| `desktop/Backend.cs` | 启动/握手/停子进程、HTTP 客户端、模型列表、账户认证（`StartAsync` 返回 `AuthState`、`AuthState`/`Status`/`Setup`/`Login`/`Logout`、`Username`/`AuthLost`、401 → `AuthRequired`）、口令 DPAPI 封装、`Exited` 事件、`Status`/`ModelInfo`/`JobInfo`/`ChatTurn`（`role`/`content`）记录、`Submit(..., history)` | 改接口字段必须同步 `backend/api.py` 与 `MainWindow.xaml.cs`；`history` 为空时不发送该字段；已无 `Configure`/`Forget`（密钥不再走 HTTP） |
-| `desktop/LoginWindow.xaml` / `.xaml.cs` | 账户窗口：首次运行「设置管理员密码」（两个 PasswordBox，需一致），已初始化后「FinEdu 账户登录」；模态、取消即未登录 | 不要用 `PasswordBox.Password` 回读口令；口令经 `Backend.Setup/Login` 以 DPAPI 封装后提交；`AutomationId` 见 §8 |
+| `desktop/Backend.cs` | 启动/握手/停子进程、HTTP 客户端、模型列表、账户认证（`StartAsync` 返回 `AuthState`；`AuthState` 含 `Accounts`、`Status`/`Login(username, password)`/`Logout`、`Username`/`AuthLost`、401 → `AuthRequired`）、口令 DPAPI 封装、`Exited` 事件、`Status`/`ModelInfo`/`JobInfo`/`ChatTurn`（`role`/`content`）记录、`Submit(..., history)` | 改接口字段必须同步 `backend/api.py` 与 `MainWindow.xaml.cs`；`history` 为空时不发送该字段；已无 `Configure`/`Forget`（密钥不再走 HTTP）、已无 `Setup`（`/auth/setup` 已移除） |
+| `desktop/LoginWindow.xaml` / `.xaml.cs` | 账户登录窗口「FinEdu 账户登录」：输入账户名（`AccountBox`，`teacher` / `student`）+ 密码；模态、取消即未登录 | 不要用 `PasswordBox.Password` 回读口令；口令经 `Backend.Login(username, password)` 以 DPAPI 封装后提交；无首次设置/确认框/下拉选择；`AutomationId` 见 §8 |
 | `desktop/CaptionButtons.xaml` / `.xaml.cs` | 自绘标题栏按钮 + NativeWindow 命中测试（保证 Snap 布局、最大化可点） | 动窗口边缘/最大化前先读它和 `FitToWorkArea` |
 | `desktop/App.xaml` / `.xaml.cs` | 应用入口、共享画刷与按钮样式（`Primary` 等） | — |
 | `desktop/FinEduApp.slnx` | 解决方案文件（仅引用 `FinEduApp.csproj`），供 IDE / `dotnet build desktop\FinEduApp.slnx` 使用 | 项目文件增删时同步；发布构建入口仍是 csproj |
 | `backend/__main__.py` | 生成 session token、随机端口、stdout 握手、父进程 EOF 退出、uvicorn 配置 | 握手格式与 `Backend.StartAsync` 是契约；`log_level='critical'` 防污染 stdout |
-| `backend/api.py` | `create_app(token, vault, transport=None, accounts=None)`：会话 + 账户双层鉴权中间件、`/auth/*`、`/status`、`/jobs` 契约与大小限制、登录时绑定 DeepSeek 密钥（`read_secret`/`bind_secret`）、`Submission.history`（`HistoryMessage(role, content)`，最多 24 条、每条 1–8000 字符、与 prompt 合计 ≤28000）、固定中文错误文案 | 错误文案前端会直接展示；不要回传上游错误正文；POST 上限 200000（PUT 与 `/auth/*` 4096）；`/credential` 已删除；`GET /jobs` 的 `reasoning` 来自 `Job.view()`，不要在这里二次拼接 |
+| `backend/api.py` | `create_app(token, vault, transport=None, accounts=None)`：会话 + 账户双层鉴权中间件、`/auth/*`、`/status`、`/jobs` 契约与大小限制、登录时按账户绑定 DeepSeek 密钥（`read_secret`/`bind_secret`）、`Submission.history`（`HistoryMessage(role, content)`，最多 24 条、每条 1–8000 字符、与 prompt 合计 ≤28000）、固定中文错误文案 | 错误文案前端会直接展示；不要回传上游错误正文；POST 上限 200000（PUT 与 `/auth/*` 4096）；`/credential` 与 `/auth/setup` 已删除；`GET /jobs` 的 `reasoning` 来自 `Job.view()`，不要在这里二次拼接 |
 | `backend/agent.py` | `list_models()`、`ROLES` 角色提示词、`SYSTEM_SUFFIX`/`MULTI_TURN_NOTE`、`generate(..., history=())` 返回 `(answer, reasoning)`、`thinking_chain()`、`REASONING_LIMIT`/`REASONING_CLIPPED`、`Job`、`Scheduler`（并发 3 + 等待 12、30 分钟超时、prune） | `messages = [system, *history, user]`；tutor（含无历史首轮）始终追加多轮提示 `MULTI_TURN_NOTE`；思考文本必须**先脱敏再截断**（避免密钥跨截断边界被半输出）；不要引入等待点破坏准入原子性；只发固定安全错误 |
 | `backend/vault.py` | DPAPI 封装（`dpapi(data, *, decrypt, entropy=b'')`，熵来自账户口令派生）、`valid_key`、`Vault` 账户绑定密文（`secret.dpapi`，`load(entropy)`/`replace(key, entropy)`）原子写、16 KB 文件上限 | 密钥不进日志/异常；写盘走临时文件 + `os.replace`；熵不匹配时解封必须失败 |
-| `backend/accounts.py` | 绑定账户 `admin`：加盐 PBKDF2-HMAC-SHA256 口令哈希、`AccountStore`（`account.json`，8 KB 上限、原子写）、`Auth`（状态、登录失败锁定、内存 bearer 令牌）、`derive_secret_entropy` | 口令只存哈希；令牌只在内存；`account.json` 损坏时 `loadError` 且不放行设置 |
+| `backend/accounts.py` | 内置两个 demo 账户 `teacher`、`student`（密码同账户名）：加盐 PBKDF2-HMAC-SHA256 口令哈希、`AccountStore`（`account.json` v2，8 KB 上限、首次自动创建、旧单 admin 文件自动迁移、原子写）、`Auth`（状态含 `accounts`、按账户登录失败锁定、内存 bearer 令牌 → 账户名）、`derive_secret_entropy` | 口令只存哈希；令牌只在内存；`account.json` 损坏时 `loadError` 且不放行登录；`teacher`/`student` 与密码同名是 demo 设计，不是可配置用户系统 |
 | `tests/test_service.py` | 服务契约、模型目录、思考档位、调度、轮换、超时、错误脱敏、DPAPI 往返、多轮 `history` 契约（消息构造/条数与字符上限/单次任务不带 history 等）、思考过程契约（透传与脱敏、长度上限与缺省），共 23 项 | 用 mock transport + 假 key；新增后端行为优先在这里补 |
 | `tests/test_framing.py` | 真实 HTTP 分帧/大小限制（chunked 拒绝、POST 200000 字节边界等，5 项） | 改鉴权/大小限制必跑 |
 | `tests/test_metadata.py` | `app-meta.json` 契约（5 项） | 改元数据字段/格式时同步；**测试会读仓库根 JSON**，验证改值后要还原 |
@@ -76,13 +76,12 @@ Get-Process FinEduApp -ErrorAction SilentlyContinue
 
 **进程握手**：`python -E -s -m backend` 启动后，stdout 第一行输出 `{"port": <int>, "session": "<token>"}`；之后不再写 stdout。会话令牌只放请求头，不进命令行/URL。
 
-**请求约束**：仅 `127.0.0.1`；所有请求必须带 `X-FinEdu-Session`（常量时间比较）；带 `Origin` 头一律 403；`PUT`/`POST` 必须带十进制 `Content-Length`（`PUT` 与 `/auth/*` ≤4096、`POST` ≤200000），`Transfer-Encoding`/缺长度/超限 → 413；除 `/auth/state`、`/auth/setup`、`/auth/login` 外还必须带账户令牌 `X-FinEdu-Auth`（缺失或失效 → 401 `请先登录。`）；默认响应 `Cache-Control: no-store`。
+**请求约束**：仅 `127.0.0.1`；所有请求必须带 `X-FinEdu-Session`（常量时间比较）；带 `Origin` 头一律 403；`PUT`/`POST` 必须带十进制 `Content-Length`（`PUT` 与 `/auth/*` ≤4096、`POST` ≤200000），`Transfer-Encoding`/缺长度/超限 → 413；除 `/auth/state`、`/auth/login` 外还必须带账户令牌 `X-FinEdu-Auth`（缺失或失效 → 401 `请先登录。`）；默认响应 `Cache-Control: no-store`。
 
 | 方法 | 路径 | 请求 | 成功响应 | 说明 |
 |---|---|---|---|---|
-| GET | `/auth/state` | — | `{initialized, authenticated, loadError}` | 免账户令牌；`loadError` = 账户文件不可读 |
-| POST | `/auth/setup` | Body = DPAPI 封装的 UTF-16LE 口令（上限 4096） | 201 `{token, username}` | 仅首次；已初始化 → 409；口令不合规 → 400；解密失败 → 400；账户文件不可用 → 503 |
-| POST | `/auth/login` | 同 `/auth/setup` | 200 `{token, username}` | 未初始化 → 409；口令错误 → 401；60 秒内 5 次失败 → 429；账户文件不可用 → 503 |
+| GET | `/auth/state` | — | `{initialized, authenticated, loadError, accounts}` | 免账户令牌；`loadError` = 账户文件不可读；`accounts` 为内置账户名列表（`teacher`、`student`） |
+| POST | `/auth/login?username=<账户>` | Query = 账户名；Body = DPAPI 封装的 UTF-16LE 口令（上限 4096） | 200 `{token, username}` | 未知账户/口令错误 → 401 `账号或密码不正确。`；口令不合规 → 400；解密失败 → 400；同一账户 60 秒内 5 次失败 → 429；账户文件不可用 → 503 |
 | DELETE | `/auth/logout` | — | `{authenticated:false}` | 作废当前令牌、取消进行中任务并清除内存中的密钥 |
 | GET | `/status` | — | `{configured, loadError, stored}` | 无密钥内容；`loadError` = 环境变量无效或密文解不开；`stored` = 密钥已按账户加密保存（仅本次运行时为 false） |
 | GET | `/models` | — | `{models:[{id,name,levels,defaultLevel,limit,contextWindow}]}` | 读取当前密钥可用的文本模型；换密钥清除目录，需要重新获取 |
@@ -92,8 +91,8 @@ Get-Process FinEduApp -ErrorAction SilentlyContinue
 
 - 任务状态机：`queued → running → completed | failed | cancelled`；`finished` 后保留约 30 分钟或最近 100 条（`Scheduler.prune`，提交与每 60 秒清理）。
 - 并发：最多 3 个生成请求和 12 个等待任务；每个生成任务最长 30 分钟（不含排队）。另预留一个上游连接用于模型目录，目录刷新串行，每次远端请求最长 9 秒。
-- 错误文案（`detail`，前端原样显示）：`请先登录。`、`请先配置 DeepSeek 密钥。`、`任务队列已满，请等待或取消其他任务。`、`任务不存在或已过期。`、`请检查任务类型、输入长度及所选模型参数。`、`密码长度需为 8–128 位，且不含控制字符。`、`密码解密失败，请重新输入。`、`账号或密码不正确。`、`管理员账户已存在，请直接登录。`、`尚未设置管理员密码，请先设置。`、`登录尝试过多，请稍后再试。`、`账户数据不可用，请检查本地账户文件。`、`拒绝访问。`、`请求大小无效。`
-- DeepSeek 密钥为账户绑定变量：登录时读取环境变量 `FINEDU_DEEPSEEK_KEY`（有效则用 DPAPI + 口令派生熵重新封装写入 `%LOCALAPPDATA%\FinEduApp\secret.dpapi`），否则解开已存密文；密钥变化会取消进行中任务并清空模型目录；未配置时 `/models`、`/jobs` 返回 409 `请先配置 DeepSeek 密钥。`。旧的 `key.dpapi` 不再读取。
+- 错误文案（`detail`，前端原样显示）：`请先登录。`、`请先配置 DeepSeek 密钥。`、`任务队列已满，请等待或取消其他任务。`、`任务不存在或已过期。`、`请检查任务类型、输入长度及所选模型参数。`、`密码长度需为 1–128 位，且不含控制字符。`、`密码解密失败，请重新输入。`、`账号或密码不正确。`、`登录尝试过多，请稍后再试。`、`账户数据不可用，请检查本地账户文件。`、`拒绝访问。`、`请求大小无效。`
+- DeepSeek 密钥为账户绑定变量：登录时按该账户口令派生熵读取环境变量 `FINEDU_DEEPSEEK_KEY`（有效则用 DPAPI + 该账户口令派生熵重新封装写入 `%LOCALAPPDATA%\FinEduApp\secret.dpapi`），否则用该账户口令派生熵解开已存密文；切换账户后若未设置环境变量，上一账户封装的密文解不开（界面提示密钥不可用），设置环境变量并重启即可为新账户重新封装；密钥变化会取消进行中任务并清空模型目录；未配置时 `/models`、`/jobs` 返回 409 `请先配置 DeepSeek 密钥。`。旧的 `key.dpapi` 不再读取。
 - 生成失败文案（写入 `job.error`）为固定中文提示，不透传远端错误正文。`finish_reason == "length"` 时保留部分答案并提示截断；如果没有正文，则提示降低思考等级或缩小范围。
 - 上游请求体按界面选择生成：`model` 来自 `/models`，`reasoning_effort` 来自思考滑块当前档位。思考关闭时只发送 `thinking={"type":"disabled"}`，不发送 `reasoning_effort`。存在远端 `max_output_tokens` 时原样作为 `max_tokens`，否则不发送该字段。不自动续写或增加计费请求；答案中若出现明文密钥会被替换为 `[已隐藏]`。
 - 多轮对话（仅知识答疑）：`history` 只由前端在当前对话的**已成功完成**轮次中构造（失败的提问/回答、取消的提问、错误气泡与进行中的轮次都不发送），单次任务（lesson/quiz/review）即使带 `history` 也会原样透传（前端不发送）。`agent.generate` 组装 `messages = [system, *history, {user: prompt}]`；tutor 模式在系统提示词末尾始终追加 `MULTI_TURN_NOTE`（`这是多轮对话：请结合上文回答当前问题，不要重复已经讲过的内容。`，含无历史首轮，由 `tests/test_service.py` 固化）；其余模式不追加。前端截断预算：每条 ≤8000（超长截断为 `…（已截断）`，按 UTF-16 代理对安全回退）、合计 ≤20000、最多 24 条，从最新轮次向前取并保持 `user/assistant` 顺序；后端 28000 字符上限仍为最终防线。
@@ -102,13 +101,13 @@ Get-Process FinEduApp -ErrorAction SilentlyContinue
 
 1. **密钥安全**：不得让前端读回密钥、不得把密钥写入配置/历史/日志/命令行/错误文案；不得移除 DPAPI 封装或内存清理；测试只用假 key（`sk-test...` 等）与 mock transport，**不要用真实 Key 跑自动化**或发起真实计费请求。DeepSeek 密钥已改为账户绑定变量：不要再加回密钥输入界面或 `/credential` 端点，不要去掉口令派生熵。
 2. **不弱化后端边界**：不开放 `docs/openapi`、不放宽 `X-FinEdu-Session`/`Origin`/大小限制、不开启代理/重定向（`trust_env=False`、`UseProxy=false`、`AllowAutoRedirect=false`）、不把上游错误正文透传给前端、后端仍只绑 `127.0.0.1`、仍单进程（多 worker 会破坏调度器状态）。
-3. **不要改**：exe 名 `FinEduApp.exe`、命名空间 `FinEduApp`、数据目录 `%LOCALAPPDATA%\FinEduApp`、`Start.cmd` 文件名；不要重新加回顶部 `deepseek-flash` 胶囊（用户明确要求去掉）；不要提交 `bin/`、`obj/`、`.venv/`、`.tools/`、`*.dpapi`、个人截图/临时调试文件；不要删除用户的 `%LOCALAPPDATA%\FinEduApp\key.dpapi`（除非清理自己测试产生的假密钥并确认）；不要删除或改写 `account.json`、`secret.dpapi`（删掉账户文件会让用户重新设置密码）。
+3. **不要改**：exe 名 `FinEduApp.exe`、命名空间 `FinEduApp`、数据目录 `%LOCALAPPDATA%\FinEduApp`、`Start.cmd` 文件名；不要重新加回顶部 `deepseek-flash` 胶囊（用户明确要求去掉）；不要提交 `bin/`、`obj/`、`.venv/`、`.tools/`、`*.dpapi`、个人截图/临时调试文件；不要删除用户的 `%LOCALAPPDATA%\FinEduApp\key.dpapi`（除非清理自己测试产生的假密钥并确认）；不要删除或改写 `account.json`、`secret.dpapi`（删掉账户文件会丢失旧账户数据，并在下次启动重新生成两个 demo 账户）。
 4. **不要同时**：两个 AI 同时 `dotnet build` 到同一 `desktop\bin`；同时启动多个 app 实例；一边改 `app-meta.json` 一边跑 `tests/test_metadata.py`（测试读仓库根文件）；同时改同一个共享文件（见 §5）。
 5. **UI 文案与交互**：中文界面、固定错误提示、`AutomationId`（`BrandName`、`VersionPillText`、`KeyState`、`Account`、`Run`、`Stop`、`Copy`、`LengthLabel`、`Question`、`Hint`、`Example`、`Prompt`、`History`、`NoHistory`、`Counter`、`ResultTitle`、`ResultStatus`、`ConversationScroll`、`ConversationList`、`Empty`、`EmptyText`、`Answer`、`ThinkingToggle`、`ThinkingBody`、`ModelPill`、`PillModel`、`PillEffort`、`ModelRow`、`EffortRow`、`ResetDefault`、`ModelsBack`、`RefreshModels`、`ModelOption_<id>`、`EffortBack`、`EffortName`、`EffortHint`、`NoticeText`、`RetryModels`、`ModelsNotice`、`NameBox`；右键菜单项文本 `重命名…`/`复制内容`/`删除…`/`清空全部历史…`；重命名窗口 `重命名会话`、按钮 `保存`/`取消`）被冒烟脚本/UIA 使用，改名前先全仓搜索并同步说明；思考子视图已改为滑块，不再有 `EffortOption_*` 行；`EffortSlider` 为 Grid、无 AutomationPeer，`ThinkingPanel`（UserControl）同样无独立 peer，UIA 只能看到其中的 `ThinkingToggle` 按钮与 `ThinkingBody` 滚动区；最小窗口 950×660、默认 1160×790。
 6. **不要把真实 API Key、学生个人信息写进任何文件/提交/截图**。
 7. **第三方许可**：`desktop/EffortSlider.cs` 与 `THIRD_PARTY_NOTICES.md` 中 dsh-reasoning-effort（MIT）的署名、许可全文与修改说明不得删除或含糊化；当前保留白色圆钮与滑块交互的移植，未再分发原项目角色精灵/图片素材；扩大移植范围或引入外部素材时同步更新声明。
 8. **对话历史规则**：不要把失败/取消的提问或回答、错误气泡、进行中轮次送入 `history`；不要放宽后端的 `24 条`/`28000 字符`/`8000 字符单项` 上限；不要在前端把 `history` 持久化；改 `history` 契约必须同步前后端与测试（§3、§6）。
-9. **账户与鉴权**：不要放宽 `X-FinEdu-Auth` 要求或把 `/auth/*` 之外的路由加入免鉴权名单；不要明文存储或回显口令；不要让令牌落盘；口令哈希与密钥密文都必须保持原子写与大小上限；改 `/auth` 契约必须同步前后端与 `tests/test_auth.py`。
+9. **账户与鉴权**：不要放宽 `X-FinEdu-Auth` 要求或把 `/auth/*` 之外的路由加入免鉴权名单；不要明文存储或回显口令；不要让令牌落盘；口令哈希与密钥密文都必须保持原子写与大小上限；不要移除输入式账户与内置 demo 账户 `teacher`/`student`，或加回 `/auth/setup`（用户明确要求输入式双 demo 账户）；改 `/auth` 契约必须同步前后端与 `tests/test_auth.py`。
 
 ## 5. 多 AI 并行分工（关键）
 
@@ -253,8 +252,8 @@ Set-Location 'C:\Users\akanexxxx\Documents\Project\FinEdu-App-main'
 | 窗口 `Root.Current.Name` | `FinEdu v<version> · <description>`（无 version 时 `FinEdu · <description>`） | 来自 `ApplyMeta()` |
 | `BrandName` | 侧栏品牌文本 | 默认 `FinEdu` |
 | `VersionPillText` | 胶囊文本（`ALPHA`/`BETA`/其他大写） | 隐藏时 offscreen，需过滤 |
-| `KeyState` | `尚未配置密钥` / `已配置 · 仅本次使用` / `已配置 · 当前用户加密保存` / 断开/读取失败提示 | 文本随后端/密钥状态变化 |
-| `Account` / `Run` / `Stop` / `Copy` | 账户按钮（`已登录：admin`）/ 提交 / 取消 / 复制按钮 | `Run` 需配置密钥、选好模型且输入非空；`Account` 点击重连本地服务或重新登录（原 `Settings` 密钥设置按钮已删除） |
+| `KeyState` | `尚未配置密钥（设置环境变量 FINEDU_DEEPSEEK_KEY 后重启）` / `已配置 · 账户绑定加密保存` / `已配置 · 仅本次运行（加密保存失败）` / `密钥不可用，请检查环境变量 FINEDU_DEEPSEEK_KEY 后重启。` / 断开/读取失败提示 | 文本随后端/密钥状态变化 |
+| `Account` / `Run` / `Stop` / `Copy` | 账户按钮（`已登录：teacher` / `已登录：student`，未登录时 `未登录`、令牌失效时 `登录已失效`）/ 提交 / 取消 / 复制按钮 | `Run` 需配置密钥、选好模型且输入非空；`Account` 点击重连本地服务、重新登录，已登录时可在 `teacher` 与 `student` 间切换（原 `Settings` 密钥设置按钮已删除） |
 | `ModelPill` / `PillModel` / `PillEffort` | 输入区右下的模型与思考胶囊；`ModelPill` 为无障碍名称（`模型与思考设置：…`）与悬停提示，`PillModel`/`PillEffort` 为显示文本 | 无密钥时显示 `选择模型`；加载失败时显示 `模型列表不可用`；模型无档位时 `PillEffort` 隐藏；`PillModel.MaxWidth=190` |
 | `ModelRow` / `ModelValue` / `EffortRow` / `EffortValue` | 浮层主菜单两行入口；`ModelRow` 打开模型子视图，`EffortRow` 打开思考子视图（不足两档时禁用） | 主视图 Esc 关闭浮层，子视图 Esc 返回主菜单；选模型后浮层关闭，滑块提交后保持打开 |
 | `ModelsBack` / `RefreshModels` / `ModelOption_<id>` / `ModelsNotice` | 模型子视图：返回、刷新目录、`模型：<Name>` 行（Help 区分 `已选中`/`选择模型`）、提示或错误文案 | 刷新后停留在模型子视图；选中后浮层关闭；`RefreshModels` 在加载中/未配置时禁用 |
@@ -268,7 +267,7 @@ Set-Location 'C:\Users\akanexxxx\Documents\Project\FinEdu-App-main'
 | `ConversationScroll` / `ConversationList` / 气泡 `Body` | 对话滚动容器 / 气泡条目 / 每个气泡 `MarkdownView` | `Body` 现为 `MarkdownView`（`Compact=True`，`AutomationProperties.Name` 同步为原始文本；用户气泡设 `InvertSurface=True` 渲染反色白字公式，pending/error 设 `PlainMode=True`）；块级气泡内滚轮事件自动转发至 `ConversationScroll` |
 | 历史右键菜单（`Menu`/`MenuItem`） | 项：`重命名…`、`复制内容`、`删除…`、`清空全部历史…` | 原生 WPF ContextMenu，出现在主窗口 UIA 后代里（`MenuItem` 类型）；用真实右键或 `InvokePattern` 打开；右键行会原生改变 `History` 选中（预期）；右键空白区不弹；删除/清空确认是原生 MessageBox（`Window` 名称 `确认删除`/`确认清空`，按钮 `是(Y)`/`否(N)` 不在主窗树，需坐标或回车） |
 | 重命名窗口 | Window 标题 `重命名会话`；`Edit` `NameBox`（`AutomationProperties.Name=会话名称`）；`保存`/`取消`；`Error` 文本（空名时「名称不能为空。」） | `RenameWindow` 为独立 Window（`ShowInTaskbar=False`、`WindowStartupLocation=CenterOwner`）；预填当前标题，`NameBox` 最多 80 字符；保存后 `History` 条目文本与 `Entry.Title` 同步 |
-| 登录窗口 | `Window` 标题 `设置管理员密码`（首次）或 `FinEdu 账户登录`；`Headline`/`Hint`/`AccountName` 文本；密码框 `Password`（首次另有 `Confirm`）；`Error` 文本；按钮 `CancelButton`、`LoginButton`（`设置并登录`/`登录`） | owned 窗口，从主窗口 UIA 后代查找；用 UIA `ValuePattern` 填入口令做自动化；不要用真实口令；取消登录会退出应用 |
+| 登录窗口 | `Window` 标题 `FinEdu 账户登录`；`Headline`/`Hint` 文本；账户名输入框 `Edit` `AccountBox`（`AutomationProperties.Name=账户名`）；密码框 `Password`；`Error` 文本；按钮 `CancelButton`、`LoginButton`（`登录`） | owned 窗口，从主窗口 UIA 后代查找；用 UIA `ValuePattern` 填账户名与口令做自动化；无首次设置/确认框/下拉/`AccountName`；未登录时账户按钮显示 `正在登录…`；取消登录会退出应用 |
 
 ## 9. 当前快照与已知限制
 
@@ -281,7 +280,7 @@ Set-Location 'C:\Users\akanexxxx\Documents\Project\FinEdu-App-main'
   {"name":"FinEdu","version":"0.3.0","codename":"alpha","description":"AI 教育工作台"}
   ```
   构建产物 `desktop\bin\Release\net8.0-windows\app-meta.json` 与根副本保持一致（`dotnet build` 自动从根拷贝；改 bin 副本无效）。
-- 测试：`Ran 42 tests`，其中 metadata 5、framing 5、service 23、auth 9。
+- 测试：`Ran 43 tests`，其中 metadata 5、framing 5、service 23、auth 10。
 - 模型/思考选择：模型目录来自 `GET /models`（换密钥或后端重连后需重新加载）；当前模型与思考档位只保存在 `MainWindow.xaml.cs` 的 `selectedModel`/`selectedEffort`，不持久化；显式「关闭」（`none`）在胶囊上显示，无档位时隐藏档位名。
 - 思考滑块：`desktop/EffortSlider.cs`（自绘 Grid，`PreferredWidth=280`/`PreferredHeight=82`，轨道 302×26、圆角 13，白色圆钮 28×28，青蓝紫渐变）；`EffortSlider.SetState(options, currentEffort, enabled)`，`EffortChosen` 只在提交时触发；`ModelMenu.EffortView` 的 `EffortSurfaceWidth=316`；无角色精灵/图片素材（MIT 代码移植见 `THIRD_PARTY_NOTICES.md`）；`FinEdu-effort.png` 为 README 滑块预览（1160×790，mock 模型名 `DeepSeek Reasoner`，仅用于截图）。
 - 对话与右键管理：`知识答疑`（`mode.Code == "tutor"`）为多轮对话（`Entry.Messages` 气泡列表，`ChatMessage` 支持 `Role`/`State`/`Failed` 通知），其余三种模式仍为单次结果 `Answer`；`Entry.CustomTitle` 支持重命名（内存态）；`MainWindow.xaml` 的 `History` ListBox 带原生 `ContextMenu`（重命名…/复制内容/删除…/清空全部历史…），`RenameWindow` 为独立对话框；删除/清空会取消进行中任务；`FinEdu-chat.png`（多轮对话）与 `FinEdu-menu.png`（右键菜单）为对应预览，`FinEdu-preview.png` 为无密钥初始态（1160×790）。
@@ -311,9 +310,9 @@ Set-Location 'C:\Users\akanexxxx\Documents\Project\FinEdu-App-main'
 22. 单次任务（备课设计/练习生成/作业点评）与旧行为一致：单个 `Answer`、`Copy` 复制格式 `问题：…\n\n回答：…`；失败/取消文案不变；切到单次任务模式时若选中的是旧模式条目会被取消选中（`ModeChanged` 逻辑），输入副文本/占位文案随之切换。
 23. 版本同步：`app-meta.json`（当前 0.3.0）与 `desktop/FinEduApp.csproj` 的 `Version`、`desktop/app.manifest` 的 `assemblyIdentity version` 需手动一致；`tests/test_metadata.py` 只约束 semver 格式，不校验三者相等。发布新版本时同步改这三处并重截包含版本号的预览图。
 24. Markdown 与 LaTeX 渲染边界：离线本地渲染（`Markdig 1.6.0` + `WpfMath 2.1.0`），单条公式上限 4000 字符、矢量缓存上限 256 条；不自动加载远端图片（仅显示占位文本），链接仅允许 `http://`/`https://`；不支持的生僻 LaTeX 宏或语法错误会优雅降级为等宽源码显示，不崩溃；「复制结果」「复制对话」始终复制原始 Markdown 与 LaTeX 源码。
-25. 账户系统为 demo 范围：只绑定一个 `admin` 账户，没有注册、多用户、角色、改密码或退出登录界面（后端有 `DELETE /auth/logout`，前端未接）；令牌只存在于后端内存，后端重启或登出即失效，需要重新登录。
-26. DeepSeek 密钥来自环境变量 `FINEDU_DEEPSEEK_KEY`，没有界面入口；变更环境变量必须重启应用。密文 `secret.dpapi` 依赖 Windows DPAPI + 口令派生熵：换 Windows 用户或删除账户文件后需要重新提供密钥；旧 `key.dpapi` 不再读取（未删除）。
-27. 登录窗口与左下角账户按钮已由本地 UIA 脚本验证（首次设置/两次密码不一致/错误口令/正确登录/取消退出/断线后重新登录恢复，17 项断言），脚本未入库；建议 F 包把该场景补进 `tests/ui_smoke.ps1`。
+25. 账户系统为 demo 范围：内置 `teacher`、`student` 两个固定账户，密码与账户名相同（仅本地演示）；没有注册、角色、改密码或退出登录界面（后端有 `DELETE /auth/logout`，前端未接）；已登录时点左下角账户按钮可在两个账户间切换；令牌只存在于后端内存并绑定账户名，后端重启或登出即失效，需要重新登录。
+26. DeepSeek 密钥来自环境变量 `FINEDU_DEEPSEEK_KEY`，没有界面入口；变更环境变量必须重启应用。密文 `secret.dpapi` 依赖 Windows DPAPI + 登录账户口令派生熵：切换账户后若未设置环境变量，原密文（上一账户封装）解不开，需设置环境变量并重启/重新登录；换 Windows 用户或删除账户文件后也需要重新提供密钥；旧 `key.dpapi` 不再读取（未删除）。
+27. 输入式双账户登录、账户切换、错误口令/未知账户、空账户/空密码、环境变量密钥生效、切账户后恢复、对话与思考面板已由本地 UIA 脚本验证（`%TEMP%\fin_acct2_ui\scenario.ps1`，49 项断言通过），脚本未入库；建议 F 包把该场景补进 `tests/ui_smoke.ps1`。
 
 ## 10. 给接手 AI 的开场模板（可直接粘贴）
 
