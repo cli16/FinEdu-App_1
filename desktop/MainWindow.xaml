@@ -76,7 +76,7 @@
     </Window.Resources>
     <Grid>
         <Grid.ColumnDefinitions><ColumnDefinition x:Name="SidebarColumn" Width="258"/><ColumnDefinition/></Grid.ColumnDefinitions>
-        <Grid Background="#112F35">
+        <Grid Background="#112F35" ClipToBounds="True">
             <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
             <StackPanel x:Name="HeaderStack" Margin="20,26,20,0">
                 <StackPanel x:Name="BrandRow" Orientation="Horizontal" HorizontalAlignment="Left">
@@ -91,7 +91,24 @@
                         </Border>
                     </StackPanel>
                 </StackPanel>
-                <Button x:Name="NewTaskButton" Content="＋   新建任务" Click="NewTask" Margin="0,28,0,26" Background="#96E6CC" BorderThickness="0" Padding="0,11" FontWeight="SemiBold" AutomationProperties.Name="新建任务" ToolTip="新建任务"/>
+                <Button x:Name="NewTaskButton" Click="NewTask" Margin="0,28,0,26" Background="#96E6CC" BorderThickness="0" Padding="0,11" FontWeight="SemiBold" AutomationProperties.Name="新建任务" ToolTip="新建任务">
+                    <Grid>
+                        <TextBlock x:Name="NewTaskText" Text="＋   新建任务" VerticalAlignment="Center"/>
+                        <TextBlock x:Name="NewTaskGlyph" Text="＋" FontSize="20" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/>
+                    </Grid>
+                </Button>
+                <Button x:Name="StudyButton" Click="ShowStudy" Background="#21474E" BorderThickness="0" Foreground="White"
+                        Visibility="Collapsed" Padding="0" Margin="0,0,0,18" AutomationProperties.Name="最近状态" ToolTip="学生工作区 · 最近状态">
+                    <Grid>
+                        <StackPanel x:Name="StudyDetails" Width="188" Margin="0,10">
+                            <TextBlock Text="最近状态    ↗" Foreground="#96E6CC" FontWeight="SemiBold"/>
+                            <TextBlock x:Name="StudyPreview" FontSize="12" Margin="0,5,0,0" TextWrapping="Wrap" LineHeight="18"
+                                       LineStackingStrategy="BlockLineHeight" MaxHeight="36" TextTrimming="CharacterEllipsis"/>
+                        </StackPanel>
+                        <Path x:Name="StudyGlyph" Visibility="Collapsed" Width="44" Height="44" Data="M11,30 L18,22 23,26 33,14"
+                              Stroke="#96E6CC" StrokeThickness="2" StrokeLineJoin="Round"/>
+                    </Grid>
+                </Button>
                 <DockPanel x:Name="HistoryHeader" Margin="3,0,3,12">
                     <TextBlock Text="会话记录" Foreground="#BCD1D2" FontSize="13" ToolTip="右键会话可重命名、复制或删除"/>
                     <TextBlock x:Name="Counter" Foreground="#96E6CC" HorizontalAlignment="Right" FontSize="12"/>
@@ -116,6 +133,7 @@
                         <Style TargetType="ListBoxItem">
                             <Setter Property="Cursor" Value="Hand"/>
                             <EventSetter Event="PreviewMouseRightButtonDown" Handler="HistoryItemRightClick"/>
+                            <EventSetter Event="Selected" Handler="HistoryRowSelected"/>
                             <Setter Property="Template"><Setter.Value>
                                 <ControlTemplate TargetType="ListBoxItem">
                                     <Border x:Name="Row" Padding="12,10" CornerRadius="9" Background="Transparent" Margin="0,2">
@@ -141,9 +159,11 @@
                 </ListBox>
             </Grid>
             <StackPanel x:Name="SidebarFooter" Grid.Row="2" Margin="20,20,20,24">
-                <Border x:Name="FooterDivider" Height="1" Background="#315056" Margin="0,0,0,16"/>
-                <TextBlock x:Name="ApiTitle" Text="DeepSeek API" FontFamily="Segoe UI" Foreground="White" FontWeight="SemiBold"/>
-                <TextBlock x:Name="KeyState" Text="正在连接本地服务…" TextWrapping="Wrap" Foreground="#BCD1D2" FontSize="12" Margin="0,5,0,12"/>
+                <StackPanel x:Name="ApiDetails" Width="218" HorizontalAlignment="Left">
+                    <Border x:Name="FooterDivider" Height="1" Background="#315056" Margin="0,0,0,16"/>
+                    <TextBlock x:Name="ApiTitle" Text="DeepSeek API" FontFamily="Segoe UI" Foreground="White" FontWeight="SemiBold"/>
+                    <TextBlock x:Name="KeyState" Text="正在连接本地服务…" TextWrapping="Wrap" Foreground="#BCD1D2" FontSize="12" Margin="0,5,0,12"/>
+                </StackPanel>
                 <Button x:Name="Account" Click="OpenAccount" IsEnabled="False" Background="#21474E" BorderThickness="0" Foreground="White"
                         Padding="10,7" Margin="0,0,0,8" ToolTip="当前登录账户；点击切换账户。本地服务断开或登录失效时，点击重新连接或重新登录"
                         AutomationProperties.Name="正在登录…" HorizontalContentAlignment="Left">
@@ -182,14 +202,14 @@
                             </ControlTemplate.Triggers>
                         </ControlTemplate>
                     </Button.Template>
-                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
-                        <TextBlock x:Name="SettingsGlyph" Text="&#xE713;" FontFamily="Segoe MDL2 Assets" FontSize="18" Foreground="White" VerticalAlignment="Center" Visibility="Collapsed"/>
+                    <Grid>
+                        <TextBlock x:Name="SettingsGlyph" Text="&#xE713;" FontFamily="Segoe MDL2 Assets" FontSize="18" Foreground="White" VerticalAlignment="Center" HorizontalAlignment="Center" Visibility="Collapsed"/>
                         <TextBlock x:Name="SettingsText" Text="设置" VerticalAlignment="Center" Foreground="White"/>
-                    </StackPanel>
+                    </Grid>
                 </Button>
             </StackPanel>
         </Grid>
-        <Grid Grid.Column="1" Margin="30,22,30,20">
+        <Grid x:Name="TaskArea" Grid.Column="1" Margin="30,22,30,20">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
                 <RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
@@ -296,7 +316,7 @@
                 </Border.Style>
                 <Grid>
                     <Grid.RowDefinitions>
-                        <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/>
+                        <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/>
                     </Grid.RowDefinitions>
                     <DockPanel x:Name="ResultHeader" Margin="0,0,0,12">
                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
@@ -323,8 +343,10 @@
                         </Grid>
                     </DockPanel>
                     <local:ThinkingPanel Grid.Row="1" x:Name="AnswerThinking" Margin="-6,-3,0,9"/>
-                    <local:MarkdownView Grid.Row="2" x:Name="Answer" FontSize="15" Foreground="{StaticResource Ink}"/>
-                    <ScrollViewer Grid.Row="2" x:Name="ConversationScroll" Visibility="Collapsed" VerticalScrollBarVisibility="Auto"
+                    <TextBlock Grid.Row="2" x:Name="AnswerLabel" Text="文本" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource Muted}"
+                               Margin="0,0,0,7" Visibility="Collapsed" AutomationProperties.AutomationId="AnswerLabel"/>
+                    <local:MarkdownView Grid.Row="3" x:Name="Answer" FontSize="15" Foreground="{StaticResource Ink}"/>
+                    <ScrollViewer Grid.Row="3" x:Name="ConversationScroll" Visibility="Collapsed" VerticalScrollBarVisibility="Auto"
                                   HorizontalScrollBarVisibility="Disabled" Focusable="False" ScrollChanged="ConversationScrolled">
                         <ItemsControl x:Name="ConversationList" Focusable="False" Margin="10,6,14,0">
                             <ItemsControl.ItemTemplate>
@@ -377,10 +399,10 @@
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
                     </ScrollViewer>
-                    <Button x:Name="JumpToLatest" Grid.Row="2" VerticalAlignment="Bottom" HorizontalAlignment="Center"
+                    <Button x:Name="JumpToLatest" Grid.Row="3" VerticalAlignment="Bottom" HorizontalAlignment="Center"
                             Margin="0,0,0,6" Padding="12,5" Click="JumpToLatestClick" Visibility="Collapsed" FontSize="12"
                             Foreground="{StaticResource Teal}" Content="↓  回到最新"/>
-                    <StackPanel Grid.Row="2" x:Name="Empty" VerticalAlignment="Center" HorizontalAlignment="Center">
+                    <StackPanel Grid.Row="3" x:Name="Empty" VerticalAlignment="Center" HorizontalAlignment="Center">
                         <TextBlock x:Name="TaskEmptyIcon" Text="&#xE8F1;" Foreground="#468A82" FontFamily="Segoe MDL2 Assets" FontSize="32" HorizontalAlignment="Center"/>
                         <StackPanel x:Name="ChatWelcome">
                             <Grid HorizontalAlignment="Center" Width="64" Height="58">
@@ -396,13 +418,81 @@
                             <Button Click="UseChatExample" Content="如何理解勾股定理？" Padding="13,8" FontSize="13"/>
                         </StackPanel>
                     </StackPanel>
+                    <Border Grid.Row="4" x:Name="DeliveryPanel" Visibility="Collapsed" Margin="0,12,0,0"
+                            AutomationProperties.AutomationId="DeliveryPanel">
+                        <StackPanel>
+                            <DockPanel Margin="0,0,0,8">
+                                <Button x:Name="DeliveryFolder" DockPanel.Dock="Right" Click="OpenDeliveryFolder" Content="打开文件夹"
+                                        FontSize="12" Padding="10,4" VerticalAlignment="Center"
+                                        ToolTip="在资源管理器中显示本次交付的文件夹"
+                                        AutomationProperties.Name="打开交付文件夹" AutomationProperties.AutomationId="DeliveryFolder"/>
+                                <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                    <TextBlock Text="文件交付" FontWeight="SemiBold" FontSize="13" VerticalAlignment="Center"/>
+                                    <TextBlock x:Name="DeliveryHint" Text="Markdown 在应用内打开 · Word / 图片用系统默认程序打开"
+                                               Foreground="{StaticResource Muted}" FontSize="11" Margin="10,0,0,0"
+                                               VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                </StackPanel>
+                            </DockPanel>
+                            <ItemsControl x:Name="DeliveryList" Focusable="False" AutomationProperties.AutomationId="DeliveryList">
+                                <ItemsControl.ItemsPanel>
+                                    <ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate>
+                                </ItemsControl.ItemsPanel>
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Button Click="OpenDeliveryFile" Tag="{Binding}" Width="175" Margin="0,0,8,8" Padding="0"
+                                                Cursor="Hand" ToolTip="{Binding FileName}"
+                                                Background="#F5F8F8" BorderBrush="{StaticResource Line}" BorderThickness="1"
+                                                AutomationProperties.Name="{Binding OpenName}"
+                                                AutomationProperties.AutomationId="{Binding AutomationId}">
+                                            <Button.Template>
+                                                <ControlTemplate TargetType="Button">
+                                                    <Border x:Name="Card" Background="{TemplateBinding Background}"
+                                                            BorderBrush="{TemplateBinding BorderBrush}"
+                                                            BorderThickness="{TemplateBinding BorderThickness}"
+                                                            CornerRadius="10" Padding="10,8">
+                                                        <ContentPresenter/>
+                                                    </Border>
+                                                    <ControlTemplate.Triggers>
+                                                        <Trigger Property="IsMouseOver" Value="True">
+                                                            <Setter TargetName="Card" Property="Background" Value="#EAF3F2"/>
+                                                        </Trigger>
+                                                        <Trigger Property="IsPressed" Value="True">
+                                                            <Setter TargetName="Card" Property="Background" Value="#DCEBEA"/>
+                                                        </Trigger>
+                                                    </ControlTemplate.Triggers>
+                                                </ControlTemplate>
+                                            </Button.Template>
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Text="{Binding Glyph}" FontFamily="Segoe MDL2 Assets" FontSize="17"
+                                                           Foreground="{StaticResource Teal}" VerticalAlignment="Center"/>
+                                                <StackPanel Grid.Column="1" Margin="8,0,6,0" VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding Label}" FontSize="12" FontWeight="SemiBold"
+                                                               TextTrimming="CharacterEllipsis"/>
+                                                    <TextBlock Text="{Binding Detail}" FontSize="11" Foreground="{StaticResource Muted}"
+                                                               TextTrimming="CharacterEllipsis"/>
+                                                </StackPanel>
+                                                <TextBlock Grid.Column="2" Text="&#xE76C;" FontFamily="Segoe MDL2 Assets" FontSize="9"
+                                                           Foreground="{StaticResource Muted}" VerticalAlignment="Center"/>
+                                            </Grid>
+                                        </Button>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                            <TextBlock x:Name="DeliveryError" Visibility="Collapsed" Foreground="#A23B2A" FontSize="12"
+                                       TextWrapping="Wrap" Margin="0,2,0,0" AutomationProperties.AutomationId="DeliveryError"/>
+                        </StackPanel>
+                    </Border>
                 </Grid>
             </Border>
             <TextBlock Grid.Row="5" Text="内容由 AI 生成，请核对关键知识点。提交前请移除学生姓名、联系方式等个人信息。" Foreground="{StaticResource Muted}" Margin="0,12,0,0" FontSize="12" TextWrapping="Wrap" TextAlignment="Center"/>
         </Grid>
         <local:CaptionButtons Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Top"/>
-        <Button x:Name="SidebarToggle" Grid.ColumnSpan="2" HorizontalAlignment="Left" VerticalAlignment="Top"
-                Width="16" Height="104" Margin="258,211,0,0" Click="ToggleSidebar" Background="#D6D6D6"
+        <local:StudentWorkspace x:Name="Study" Grid.Column="1" Margin="30,22,30,20" Visibility="Collapsed"/>
+        <Button x:Name="SidebarToggle" Grid.Column="1" HorizontalAlignment="Left" VerticalAlignment="Center"
+                Width="16" Height="104" Click="ToggleSidebar" Background="#D6D6D6"
                 BorderThickness="0" Padding="0" Focusable="False" ToolTip="收起侧栏" AutomationProperties.Name="收起侧栏">
             <Button.Template>
                 <ControlTemplate TargetType="Button">

@@ -1,5 +1,6 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Media;
@@ -38,8 +39,9 @@ internal sealed class ChatMessage(string role, string text, string state = "norm
     private void Changed(string name) => PropertyChanged?.Invoke(this, new(name));
 }
 
-internal sealed class Entry(Mode mode, string prompt) : INotifyPropertyChanged
+internal sealed class Entry(Mode mode, string prompt, string? owner) : INotifyPropertyChanged
 {
+    public string? Owner { get; } = owner;
     private JobInfo info = new("", "sending", "", "");
     private string? customTitle;
 
@@ -50,6 +52,8 @@ internal sealed class Entry(Mode mode, string prompt) : INotifyPropertyChanged
     public ChatMessage? Pending { get; set; }
     public ChatMessage? PendingUser { get; set; }
     public bool Dropped { get; set; }
+    /// <summary>Local files produced for a completed quiz job ("text + file delivery").</summary>
+    public DeliveryPackage? Delivery { get; set; }
     public string Title => !string.IsNullOrWhiteSpace(customTitle) ? customTitle! : Prompt.ReplaceLineEndings(" ");
     public string Caption { get; } = $"{mode.Name} · {DateTime.Now:HH:mm}";
     public JobInfo Info => info;
@@ -110,6 +114,7 @@ public partial class MainWindow : Window
     private int modelLoad;
     private Status? status;
     private bool teacher;
+    private string? activeAccount;
     private Mode mode = Options[0];
     private Entry? Selected => History.SelectedItem as Entry;
 
@@ -125,6 +130,15 @@ public partial class MainWindow : Window
         ApplyMeta();
         FitToWorkArea();
         History.ItemsSource = entries;
+        Study.PreviewChanged += text => StudyPreview.Text = text;
+        Study.Back += ShowTasks;
+        History.PreviewMouseLeftButtonDown += (_, _) => ShowTasks();
+        foreach (var button in new[] { NewTaskButton, Account, Settings })
+        {
+            button.RenderTransform = new TranslateTransform();
+            button.MouseEnter += SidebarButtonHover;
+            button.MouseLeave += SidebarButtonHover;
+        }
         service.Exited += OnBackendExited;
         ModelSelector.ModelPicked += PickModel;
         ModelSelector.EffortPicked += PickEffort;
@@ -208,6 +222,12 @@ public partial class MainWindow : Window
 
     private async void OnLoaded(object sender, RoutedEventArgs e)
     {
+        if (SystemParameters.ClientAreaAnimation)
+        {
+            HeaderStack.BeginAnimation(OpacityProperty, Transition(0.3, 1));
+            HistoryArea.BeginAnimation(OpacityProperty, Transition(0, 1));
+            SidebarFooter.BeginAnimation(OpacityProperty, Transition(0.15, 1));
+        }
         Prompt.Focus();
         await ShowStatusAsync();
     }
@@ -266,6 +286,9 @@ public partial class MainWindow : Window
         {
             if (lifetime.IsCancellationRequested || status == null) return;
             status = null;
+            Study.Connect(null, lifetime.Token);
+            StudyButton.Visibility = Visibility.Collapsed;
+            ShowTasks();
             SetAccountState("未登录");
             ClearModels("本地服务已断开，点击「设置」重试或重启应用。");
             Account.IsEnabled = true;
@@ -286,9 +309,32 @@ public partial class MainWindow : Window
 
     private bool CanShow(Mode option) => teacher || !option.TeacherOnly;
 
+    private void ShowStudy(object sender, RoutedEventArgs e)
+    {
+        if (service.Username != "student") return;
+        TaskArea.Visibility = Visibility.Collapsed;
+        Study.Visibility = Visibility.Visible;
+        Study.Refresh();
+    }
+
+    private void ShowTasks()
+    {
+        Study.Visibility = Visibility.Collapsed;
+        TaskArea.Visibility = Visibility.Visible;
+    }
+
     private void ApplyAccountModes()
     {
         teacher = service.Username == "teacher";
+        if (activeAccount != service.Username)
+        {
+            History.SelectedItem = null;
+            Prompt.Clear();
+        }
+        activeAccount = service.Username;
+        ShowTasks();
+        StudyButton.Visibility = activeAccount == "student" ? Visibility.Visible : Visibility.Collapsed;
+        Study.Connect(activeAccount == "student" ? service : null, lifetime.Token);
         if (!CanShow(mode))
         {
             TutorMode.IsChecked = true;
@@ -305,7 +351,8 @@ public partial class MainWindow : Window
             button.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
         }
         menuEntry = null;
-        History.Items.Filter = teacher ? null : item => CanShow(((Entry)item).Mode);
+        History.Items.Filter = item => item is Entry row && row.Owner == activeAccount && CanShow(row.Mode);
+        UpdateComposer();
         Render();
     }
 
@@ -457,58 +504,81 @@ public partial class MainWindow : Window
     private const double SidebarExpandedWidth = 258;
     private const double SidebarCollapsedWidth = 76;
     private bool sidebarCollapsed;
+    private double newTaskHeight, accountHeight, settingsHeight;
 
-    protected override void OnRenderSizeChanged(SizeChangedInfo sizeInfo)
-    {
-        base.OnRenderSizeChanged(sizeInfo);
-        PositionSidebarToggle();
-    }
-
-    private void PositionSidebarToggle()
-    {
-        double width = sidebarCollapsed ? SidebarCollapsedWidth : SidebarExpandedWidth;
-        double height = SidebarToggle.ActualHeight > 0 ? SidebarToggle.ActualHeight : SidebarToggle.Height;
-        // Center the handle at roughly one third of the window height.
-        double top = Math.Max(0, ActualHeight / 3 - height / 2);
-        SidebarToggle.Margin = new Thickness(width, top, 0, 0);
-    }
+    // A single reversible animation drives both layout and content, so the handle
+    // and the rail stay together even if a second click interrupts the first.
+    private static readonly DependencyProperty SidebarProgressProperty = DependencyProperty.Register(
+        "SidebarProgress", typeof(double), typeof(MainWindow),
+        new PropertyMetadata(1d, (owner, args) => ((MainWindow)owner).LayoutSidebar((double)args.NewValue)));
 
     private void ToggleSidebar(object sender, RoutedEventArgs e)
     {
+        var from = (double)GetValue(SidebarProgressProperty);
+        if (from == 1)
+        {
+            newTaskHeight = NewTaskButton.ActualHeight;
+            accountHeight = Account.ActualHeight;
+            settingsHeight = Settings.ActualHeight;
+        }
         sidebarCollapsed = !sidebarCollapsed;
-        double width = sidebarCollapsed ? SidebarCollapsedWidth : SidebarExpandedWidth;
-        SidebarColumn.Width = new GridLength(width);
-        PositionSidebarToggle();
+        var label = sidebarCollapsed ? "展开侧栏" : "收起侧栏";
+        SidebarToggle.ToolTip = label;
+        AutomationProperties.SetName(SidebarToggle, label);
+        var target = sidebarCollapsed ? 0d : 1d;
+        var slide = SystemParameters.ClientAreaAnimation ? Transition(from, target) : null;
+        BeginAnimation(SidebarProgressProperty, slide);
+        SetValue(SidebarProgressProperty, target);
+    }
 
-        BrandDetails.Visibility = sidebarCollapsed ? Visibility.Collapsed : Visibility.Visible;
-        BrandRow.HorizontalAlignment = sidebarCollapsed ? HorizontalAlignment.Center : HorizontalAlignment.Left;
-        HeaderStack.Margin = sidebarCollapsed ? new Thickness(16, 26, 16, 0) : new Thickness(20, 26, 20, 0);
-        HistoryHeader.Visibility = sidebarCollapsed ? Visibility.Collapsed : Visibility.Visible;
-        HistoryArea.Visibility = sidebarCollapsed ? Visibility.Collapsed : Visibility.Visible;
-        NewTaskButton.Content = sidebarCollapsed ? "＋" : "＋   新建任务";
-        NewTaskButton.FontSize = sidebarCollapsed ? 20 : 14;
-        NewTaskButton.Margin = sidebarCollapsed ? new Thickness(0, 18, 0, 0) : new Thickness(0, 28, 0, 26);
-        NewTaskButton.Padding = sidebarCollapsed ? new Thickness(0) : new Thickness(0, 11, 0, 11);
-        NewTaskButton.Height = sidebarCollapsed ? 44 : double.NaN;
+    private void LayoutSidebar(double progress)
+    {
+        double Lerp(double start, double end) => start + (end - start) * progress;
+        SidebarColumn.Width = new GridLength(Lerp(SidebarCollapsedWidth, SidebarExpandedWidth));
+        SidebarGlyphFlip.ScaleX = Lerp(-1, 1);
+        var inset = Lerp(16, 20);
+        HeaderStack.Margin = new Thickness(inset, 26, inset, 0);
+        BrandRow.Margin = new Thickness(Lerp(3, 0), 0, 0, 0);
+        SidebarFooter.Margin = new Thickness(inset, 20, inset, Lerp(16, 24));
+        NewTaskButton.Margin = new Thickness(0, Lerp(18, 28), 0, Lerp(0, 26));
+        StudyButton.Margin = new Thickness(0, Lerp(18, 0), 0, 18);
+        NewTaskButton.Height = Lerp(44, newTaskHeight);
+        Account.Height = Lerp(44, accountHeight);
+        Settings.Height = Lerp(44, settingsHeight);
+        NewTaskButton.Padding = Settings.Padding = default;
+        Account.Padding = new Thickness(Lerp(8, 10), 0, 0, 0);
 
-        SidebarFooter.Margin = sidebarCollapsed ? new Thickness(16, 20, 16, 16) : new Thickness(20, 20, 20, 24);
-        FooterDivider.Visibility = sidebarCollapsed ? Visibility.Collapsed : Visibility.Visible;
-        ApiTitle.Visibility = sidebarCollapsed ? Visibility.Collapsed : Visibility.Visible;
-        KeyState.Visibility = sidebarCollapsed ? Visibility.Collapsed : Visibility.Visible;
-        Account.Width = sidebarCollapsed ? 44 : double.NaN;
-        Account.Height = sidebarCollapsed ? 44 : double.NaN;
-        Account.Padding = sidebarCollapsed ? new Thickness(0) : new Thickness(10, 7, 10, 7);
-        Account.HorizontalContentAlignment = sidebarCollapsed ? HorizontalAlignment.Center : HorizontalAlignment.Left;
-        AccountName.Visibility = sidebarCollapsed ? Visibility.Collapsed : Visibility.Visible;
-        Settings.Width = sidebarCollapsed ? 44 : double.NaN;
-        Settings.Height = sidebarCollapsed ? 44 : double.NaN;
-        Settings.Padding = sidebarCollapsed ? new Thickness(0) : new Thickness(15, 8, 15, 8);
-        SettingsGlyph.Visibility = sidebarCollapsed ? Visibility.Visible : Visibility.Collapsed;
-        SettingsText.Visibility = sidebarCollapsed ? Visibility.Collapsed : Visibility.Visible;
+        // Hide long labels before the column becomes narrow enough to wrap them.
+        var detail = Math.Clamp((progress - 0.55) / 0.45, 0, 1);
+        BrandDetails.Opacity = HistoryHeader.Opacity = HistoryArea.Opacity = ApiDetails.Opacity = AccountName.Opacity = detail;
+        BrandDetails.Visibility = HistoryHeader.Visibility = HistoryArea.Visibility = ApiDetails.Visibility =
+            AccountName.Visibility = detail > 0 ? Visibility.Visible : Visibility.Collapsed;
+        var text = Math.Clamp((progress - 0.4) / 0.3, 0, 1);
+        var icon = Math.Clamp((0.4 - progress) / 0.3, 0, 1);
+        NewTaskText.Opacity = SettingsText.Opacity = text;
+        NewTaskGlyph.Opacity = SettingsGlyph.Opacity = icon;
+        NewTaskText.Visibility = SettingsText.Visibility = text > 0 ? Visibility.Visible : Visibility.Collapsed;
+        NewTaskGlyph.Visibility = SettingsGlyph.Visibility = icon > 0 ? Visibility.Visible : Visibility.Collapsed;
+        StudyDetails.Visibility = NewTaskText.Visibility;
+        StudyDetails.Opacity = text;
+        StudyGlyph.Visibility = NewTaskGlyph.Visibility;
+        StudyGlyph.Opacity = icon;
+    }
 
-        SidebarGlyphFlip.ScaleX = sidebarCollapsed ? -1 : 1;
-        SidebarToggle.ToolTip = sidebarCollapsed ? "展开侧栏" : "收起侧栏";
-        AutomationProperties.SetName(SidebarToggle, sidebarCollapsed ? "展开侧栏" : "收起侧栏");
+    private static void SidebarButtonHover(object sender, MouseEventArgs e)
+    {
+        var button = (Button)sender;
+        var offset = (TranslateTransform)button.RenderTransform;
+        var animate = SystemParameters.ClientAreaAnimation;
+        var y = animate && button.IsMouseOver ? -1.5 : 0;
+        offset.BeginAnimation(TranslateTransform.YProperty, animate ? Transition(offset.Y, y) : null);
+        offset.Y = y;
+    }
+
+    private void HistoryRowSelected(object sender, RoutedEventArgs e)
+    {
+        if (SystemParameters.ClientAreaAnimation && sender is ListBoxItem row)
+            row.BeginAnimation(OpacityProperty, Transition(0.55, 1));
     }
 
     private void ModeChanged(object sender, RoutedEventArgs e)
@@ -556,6 +626,7 @@ public partial class MainWindow : Window
 
     private void NewTask(object sender, RoutedEventArgs e)
     {
+        ShowTasks();
         History.SelectedItem = null;
         UpdateComposer();
         Render();
@@ -586,6 +657,8 @@ public partial class MainWindow : Window
         ChatActions.Visibility = ChatWelcome.Visibility = ChatExamples.Visibility =
             tutor ? Visibility.Visible : Visibility.Collapsed;
         Question.Text = Following ? "你想继续追问什么？" : mode.Question;
+        if (activeAccount == "student" && mode.Code == "review")
+            Question.Text = "贴入原题和作答 · 每 5 次成绩自动调用 AI 评价";
         Hint.Text = tutor ? (Following ? "继续追问…" : "输入你的问题…") : "例如：" + mode.Example;
         Example.Visibility = Following ? Visibility.Collapsed : Visibility.Visible;
         Run.Style = (Style)FindResource(tutor ? "ChatSend" : "Primary");
@@ -628,7 +701,7 @@ public partial class MainWindow : Window
         }
         else
         {
-            entry = new Entry(mode, promptText);
+            entry = new Entry(mode, promptText, activeAccount);
             entries.Insert(0, entry);
             if (entries.Count > MaxEntries) entries.Remove(entries.Last(x => !x.Active));
             History.SelectedItem = entry;
@@ -661,6 +734,7 @@ public partial class MainWindow : Window
             {
                 await Task.Delay(750, ct);
                 if (!entry.Active || entry.Dropped) break;
+                if (entry.Owner != service.Username) continue;
                 try
                 {
                     ApplyUpdate(entry, await service.Poll(entry.Info.Id, ct));
@@ -693,8 +767,12 @@ public partial class MainWindow : Window
     /// </summary>
     private void ApplyUpdate(Entry entry, JobInfo info)
     {
+        var wasActive = entry.Active;
         entry.Update(info);
+        if (wasActive && entry.Owner == "student" && entry.Mode.Code == "review" && entry.Info.State == "completed")
+            Study.Refresh();
         if (entry.Dropped) return;
+        if (entry.Mode.Code == "quiz" && !entry.IsConversation) EnsureDelivery(entry);
         if (entry.IsConversation && entry.Pending is { } pending && !entry.Active)
         {
             var state = entry.Info.State;
@@ -732,6 +810,7 @@ public partial class MainWindow : Window
     {
         if (Selected is { } item)
         {
+            ShowTasks();
             ((RadioButton)Modes.Children[Array.IndexOf(Options, item.Mode)]).IsChecked = true;
             // Single-task entries load their prompt for editing; a conversation's composer is
             // always a fresh follow-up, so clear any stale draft carried over from another entry.
@@ -770,7 +849,7 @@ public partial class MainWindow : Window
     {
         var item = Selected;
         NoHistory.Visibility = History.HasItems ? Visibility.Collapsed : Visibility.Visible;
-        var count = entries.Count(x => x.Active && CanShow(x.Mode));
+        var count = entries.Count(x => x.Active && x.Owner == activeAccount && CanShow(x.Mode));
         Counter.Text = count == 0 ? "" : $"{count} 个进行中";
         var conversation = item is { IsConversation: true };
         var tutorIdle = item == null && mode.Code == "tutor";
@@ -793,8 +872,21 @@ public partial class MainWindow : Window
         {
             Copy.IsEnabled = item!.Messages.Any(x => x.Role == "assistant" && x.State == "normal" && x.Text.Length > 0);
             Empty.Visibility = Visibility.Collapsed;
+            DeliveryPanel.Visibility = Visibility.Collapsed;
+            AnswerLabel.Visibility = Visibility.Collapsed;
             return;
         }
+        var isQuiz = item?.Mode.Code == "quiz";
+        AnswerLabel.Visibility = isQuiz && item?.Info.State == "completed" && !string.IsNullOrEmpty(item.Info.Answer)
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+        var delivery = isQuiz ? item?.Delivery : null;
+        var deliveryVisible = delivery != null && (delivery.Files.Count > 0 || !string.IsNullOrEmpty(delivery.Error));
+        DeliveryPanel.Visibility = deliveryVisible ? Visibility.Visible : Visibility.Collapsed;
+        if (!ReferenceEquals(DeliveryList.ItemsSource, delivery?.Files)) DeliveryList.ItemsSource = delivery?.Files;
+        DeliveryError.Text = delivery?.Error ?? "";
+        DeliveryError.Visibility = string.IsNullOrEmpty(delivery?.Error) ? Visibility.Collapsed : Visibility.Visible;
+        DeliveryFolder.IsEnabled = delivery?.Folder is { Length: > 0 } folder && Directory.Exists(folder);
         Copy.IsEnabled = item?.Info.State == "completed";
         var isFailed = item?.Info.State == "failed";
         var text = item == null ? "" : isFailed ? item.Info.Error : item.Info.Answer;
@@ -831,6 +923,48 @@ public partial class MainWindow : Window
         if (text.Length == 0) return;
         try { Clipboard.SetText(text); ResultStatus.Text = "已复制"; }
         catch (COMException) { ResultStatus.Text = "剪贴板忙，请重试"; }
+    }
+
+    // =====================================================================
+    // File delivery for quiz (练习生成): local Markdown / DOCX / PNG files.
+    // =====================================================================
+
+    private void EnsureDelivery(Entry entry)
+    {
+        if (entry.Delivery != null || entry.IsConversation || entry.Mode.Code != "quiz" || entry.Dropped) return;
+        if (entry.Info.State != "completed" || string.IsNullOrWhiteSpace(entry.Info.Answer)) return;
+        try
+        {
+            entry.Delivery = DeliveryBuilder.Build(entry.Prompt, entry.Info.Answer, entry.Info.Id);
+        }
+        catch (Exception ex)
+        {
+            entry.Delivery = new DeliveryPackage { Error = "文件交付生成失败：" + ex.Message };
+        }
+    }
+
+    private void OpenDeliveryFile(object sender, RoutedEventArgs e)
+    {
+        if (sender is not Button { Tag: DeliveryFile file }) return;
+        try
+        {
+            if (file.InApp) new DocumentWindow(file.Path) { Owner = this }.ShowDialog();
+            else DeliveryOpen.External(file.Path);
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"无法打开文件：{ex.Message}", "打开失败", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+    }
+
+    private void OpenDeliveryFolder(object sender, RoutedEventArgs e)
+    {
+        if (Selected?.Delivery?.Folder is not { Length: > 0 } folder) return;
+        try { DeliveryOpen.Reveal(folder); }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"无法打开文件夹：{ex.Message}", "打开失败", MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
     }
 
     // =====================================================================

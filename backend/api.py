@@ -15,6 +15,7 @@ from .accounts import (AccountStore, Auth, InvalidPassword, Locked, Unavailable,
                        derive_secret_entropy, parse_password)
 from .agent import AgentError, Generation, Model, Scheduler, list_models
 from .vault import Vault, dpapi, valid_key
+from .workspace import STORAGE_ERRORS, Workspace
 
 # Account endpoints that answer before a bearer token exists.
 AUTH_FREE = ('/auth/state', '/auth/login')
@@ -27,6 +28,10 @@ ACCOUNT_UNAVAILABLE = '账户数据不可用，请检查本地账户文件。'
 class HistoryMessage(BaseModel):
     role: Literal['user', 'assistant']
     content: str = Field(min_length=1, max_length=8000)
+
+
+class StudyNote(BaseModel):
+    note: str = Field(max_length=500)
 
 
 class Submission(BaseModel):
@@ -57,6 +62,7 @@ def create_app(token: str, vault: Vault, transport=None,
     catalog: dict[str, Model] = {}
     load_error = False
     sealed = False
+    workspace: Workspace | None = None
 
     async def collect():
         while True:
@@ -65,10 +71,12 @@ def create_app(token: str, vault: Vault, transport=None,
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        nonlocal key, scheduler, pool
+        nonlocal key, scheduler, pool, workspace
         with ThreadPoolExecutor(max_workers=1, thread_name_prefix='vault') as pool:
             # The DeepSeek key stays sealed until a login supplies the password-derived entropy.
             await asyncio.get_running_loop().run_in_executor(pool, auth.load)
+            if 'student' in auth.records:
+                workspace = Workspace(auth.store.path.parent, auth.records['student']['salt'])
             async with httpx.AsyncClient(transport=transport, trust_env=False,
                                          timeout=httpx.Timeout(10, read=1800),
                                          limits=httpx.Limits(max_connections=4)) as client:
@@ -231,9 +239,41 @@ def create_app(token: str, vault: Vault, transport=None,
             for m in fetched.values()
         ]}
 
+    def student_workspace(request: Request) -> Workspace:
+        if auth.username(bearer(request)) != 'student' or workspace is None:
+            raise HTTPException(403, '仅学生账户可访问学习工作区。')
+        return workspace
+
+    @api.get('/workspace')
+    async def progress(request: Request, end: int = 0):
+        store = student_workspace(request)
+        if not 0 <= end <= 2_147_483_647:
+            raise HTTPException(422, '无效的轮次。')
+        # A publish can commit between the SQLite snapshot and the return to the event loop.
+        # In that case let the desktop fetch one more snapshot before it stops polling.
+        pending = bool(store.generating)
+        try:
+            data = await asyncio.to_thread(store.snapshot, end)
+        except STORAGE_ERRORS:
+            raise HTTPException(503, '无法读取学习工作区，请检查本地数据。') from None
+        return dict(**data, generating=pending or bool(store.generating))
+
+    @api.post('/workspace/note')
+    async def save_note(request: Request, data: StudyNote):
+        store = student_workspace(request)
+        note = data.note.replace(key.decode('ascii'), '[已隐藏]') if key else data.note
+        try:
+            await asyncio.to_thread(store.save_note, note)
+        except STORAGE_ERRORS:
+            raise HTTPException(503, '学习记忆保存失败，请检查本地数据。') from None
+        return {'note': note.strip()}
+
     @api.post('/jobs', status_code=202)
-    async def submit(data: Submission):
+    async def submit(request: Request, data: Submission):
         async with credential_lock:
+            owner = auth.username(bearer(request))
+            if not owner:
+                raise HTTPException(401, '请先登录。')
             if not key:
                 raise HTTPException(409, '请先配置 DeepSeek 密钥。')
             model = catalog.get(data.model)
@@ -249,21 +289,24 @@ def create_app(token: str, vault: Vault, transport=None,
                 return scheduler.submit(
                     key, data.mode, data.prompt,
                     Generation(model.id, data.effort, model.limit),
-                    history=[{'role': m.role, 'content': m.content} for m in data.history]).view()
+                    history=[{'role': m.role, 'content': m.content} for m in data.history],
+                    owner=owner, workspace=workspace if owner == 'student' else None).view()
             except asyncio.QueueFull:
                 raise HTTPException(429, '任务队列已满，请等待或取消其他任务。') from None
 
-    @api.get('/jobs/{job_id}')
-    async def query(job_id: str):
-        if job_id not in scheduler.jobs:
+    def owned_job(request: Request, job_id: str):
+        job = scheduler.jobs.get(job_id)
+        if job is None or job.owner != auth.username(bearer(request)):
             raise HTTPException(404, '任务不存在或已过期。')
-        return scheduler.jobs[job_id].view()
+        return job
+
+    @api.get('/jobs/{job_id}')
+    async def query(request: Request, job_id: str):
+        return owned_job(request, job_id).view()
 
     @api.delete('/jobs/{job_id}')
-    async def cancel(job_id: str):
-        if job_id not in scheduler.jobs:
-            raise HTTPException(404, '任务不存在或已过期。')
-        job = scheduler.jobs[job_id]
+    async def cancel(request: Request, job_id: str):
+        job = owned_job(request, job_id)
         await scheduler.cancel(job)
         return job.view()
 

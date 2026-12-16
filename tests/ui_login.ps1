@@ -1,6 +1,6 @@
 ﻿# Run in Windows PowerShell after a Release build, with other FinEdu instances closed.
 using namespace System.Windows.Automation
-param([switch]$UpdatePreviews)
+param([switch]$UpdatePreviews, [switch]$StudyPreview)
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
@@ -67,6 +67,28 @@ function Assert-Modes([string[]]$expected) {
     return $buttons
 }
 
+function Assert-Sidebar([bool]$collapsed) {
+    $handle = Find-Control SidebarToggle
+    $expectedName = if ($collapsed) { '展开侧栏' } else { '收起侧栏' }
+    $expectedWidth = if ($collapsed) { 76 } else { 258 }
+    $null = Wait-For {
+        $r = $handle.Current.BoundingRectangle
+        $window = $root.Current.BoundingRectangle
+        $scale = $r.Height / 104
+        $handle.Current.Name -eq $expectedName -and
+            [math]::Abs($r.Left - $window.Left - $expectedWidth * $scale) -le 2 -and
+            [math]::Abs($r.Top + $r.Height/2 - $window.Top - $window.Height/2) -le 2
+    } "sidebar width and vertical center: $expectedName"
+    if ($collapsed) {
+        foreach ($id in 'NewTaskButton','Account','Settings') {
+            $rect = (Find-Control $id).Current.BoundingRectangle
+            if ($rect.Width -le 0 -or [math]::Abs($rect.Width - $rect.Height) -gt 1) {
+                throw "Not a square sidebar button: $id"
+            }
+        }
+    }
+}
+
 function Assert-Exit {
     if (!$app.WaitForExit(7000) -or $app.ExitCode -ne 0) { throw 'App did not exit cleanly.' }
     if (Get-CimInstance Win32_Process -Filter "ParentProcessId=$($app.Id) AND Name='python.exe'") {
@@ -75,7 +97,7 @@ function Assert-Exit {
 }
 
 function Save-Preview($name) {
-    if (!$UpdatePreviews) { return }
+    if (!$UpdatePreviews -and !($StudyPreview -and $name -like '*workspace*.png')) { return }
     if (!('FinEduPreview' -as [type])) {
         Add-Type -AssemblyName System.Drawing
         Add-Type -TypeDefinition @'
@@ -122,6 +144,43 @@ try {
         throw 'Expected only the signed-in, no-key workspace.'
     }
     Save-Preview 'FinEdu-preview.png'
+    Assert-Sidebar $false
+    $win = $root.GetCurrentPattern([WindowPattern]::Pattern)
+    $win.SetWindowVisualState([WindowVisualState]::Maximized)
+    $null = Wait-For { $win.Current.WindowVisualState -eq [WindowVisualState]::Maximized } 'maximize'
+    $null = Wait-For {
+        $rect = (Find-Control SidebarToggle).Current.BoundingRectangle
+        $bounds = $root.Current.BoundingRectangle
+        [math]::Abs($rect.Top + $rect.Height/2 - $bounds.Top - $bounds.Height/2) -le 2
+    } 'centered when maximized'
+    $win.SetWindowVisualState([WindowVisualState]::Normal)
+    Assert-Sidebar $false
+    $toggle = Find-Control SidebarToggle
+    $frame = $root.Current.BoundingRectangle
+    $toggle.GetCurrentPattern([InvokePattern]::Pattern).Invoke()
+    $samples = foreach ($i in 1..12) {
+        $moving = $toggle.Current.BoundingRectangle
+        if ([math]::Abs($moving.Top + $moving.Height/2 - $frame.Top - $frame.Height/2) -gt 2) {
+            throw 'Sidebar handle moved vertically.'
+        }
+        [math]::Round($moving.Left - $frame.Left)
+        Start-Sleep -Milliseconds 10
+    }
+    Write-Output "Centered sidebar handle x samples: $samples"
+    Assert-Sidebar $true
+    Save-Preview 'desktop\obj\sidebar-compact.png'
+    $size = $root.Current.BoundingRectangle
+    $transform = $root.GetCurrentPattern([TransformPattern]::Pattern)
+    $transform.Resize($size.Width, $size.Height - 100)
+    Assert-Sidebar $true
+    Click SidebarToggle
+    Start-Sleep -Milliseconds 65
+    Click SidebarToggle
+    Assert-Sidebar $true
+    Click SidebarToggle
+    Assert-Sidebar $false
+    $transform.Resize($size.Width, $size.Height)
+    Assert-Sidebar $false
     $teacherModes = Assert-Modes @('知识答疑','备课设计','练习生成','作业点评')
     $teacherModes[1].GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
     $null = Wait-For { (Find-Control Question).Current.Name -eq '这节课要教什么？' } 'lesson mode'
@@ -139,16 +198,47 @@ try {
     if (!$studentModes[0].GetCurrentPattern([SelectionItemPattern]::Pattern).Current.IsSelected -or
         (Find-Control Prompt).GetCurrentPattern([ValuePattern]::Pattern).Current.Value) { throw 'Lesson draft still active.' }
     Save-Preview 'FinEdu-student.png'
+    Click StudyButton
+    $null = Wait-For { (Find-Control StudyCount).Current.Name -eq '共 0 次成绩' } 'empty student workspace'
+    (Find-Control MemoryInput).GetCurrentPattern([ValuePattern]::Pattern).SetValue('先给提示，再讲完整步骤。')
+    Click SaveMemory
+    $null = Wait-For { (Find-Control MemoryStatus).Current.Name -like '已保存*' } 'saved study memory'
+    Click BackToTasks
     $studentModes[1].GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
     $null = Wait-For { (Find-Control Question).Current.Name -eq '想练习哪些知识点？' } 'student quiz mode'
     Click Account
     $null = Wait-For { Find-Control Password } 'switch back'
     Sign-In teacher teacher
     $null = Wait-For { (Find-Control Account).Current.Name -eq '已登录：teacher' } 'teacher restored'
+    if ((Find-Control StudyButton).Current.BoundingRectangle.Width -gt 0) { throw 'Student workspace visible to teacher.' }
     $teacherModes = Assert-Modes @('知识答疑','备课设计','练习生成','作业点评')
     if (!$teacherModes[2].GetCurrentPattern([SelectionItemPattern]::Pattern).Current.IsSelected) {
         throw 'Quiz selection lost when restoring lesson mode.'
     }
+    $null = $app.CloseMainWindow()
+    Assert-Exit
+
+    # Use a synthetic, isolated fixture only. No network calls or user credentials.
+    Push-Location $repo
+    try {
+        & .\.venv\Scripts\python.exe -m tests.study_fixture $data.FullName
+        if ($LASTEXITCODE) { throw 'Could not prepare student fixture.' }
+    } finally { Pop-Location }
+    $app = Start-TestApp
+    $root = Wait-For { $w = Get-Root; if ($w.Current.Name -eq 'FinEdu 账户登录') { $w } } 'student relaunch'
+    $null = Wait-For { (Find-Control LoginButton).Current.IsEnabled } 'student backend'
+    Sign-In student student
+    $root = Wait-For { $w = Get-Root; if ($w.Current.Name -and $w.Current.Name -ne 'FinEdu 账户登录') { $w } } 'student main'
+    $null = Wait-For { (Find-Control StudyPreview).Current.Name -like '*分配律*' } 'persistent report preview'
+    Click StudyButton
+    $null = Wait-For { (Find-Control RoundTitle).Current.Name -eq '第 8 次  ·  92 分' } 'latest score'
+    if ((Find-Control MemoryInput).GetCurrentPattern([ValuePattern]::Pattern).Current.Value -ne '先给提示，再讲完整步骤。') {
+        throw 'Study memory lost on restart.'
+    }
+    Click Grade_4
+    $null = Wait-For { (Find-Control RoundMistakes).Current.Name -like '*漏乘*' } 'per-round mistake'
+    if ((Find-Control ReportTitle).Current.Name -notlike '*1–5*') { throw 'Unexpected AI report range.' }
+    Save-Preview 'FinEdu-workspace.png'
     $null = $app.CloseMainWindow()
     Assert-Exit
 
@@ -180,6 +270,12 @@ try {
     }
     $accountFile = Join-Path $data.FullName 'FinEduApp\account.json'
     if (Test-Path -LiteralPath $accountFile) { Remove-Item -LiteralPath $accountFile }
+    $studyFile = Join-Path $data.FullName 'FinEduApp\workspaces\student\learning.sqlite3'
+    if (Test-Path -LiteralPath $studyFile) { Remove-Item -LiteralPath $studyFile }
+    foreach ($dir in 'FinEduApp\workspaces\student','FinEduApp\workspaces') {
+        $folder = Join-Path $data.FullName $dir
+        if (Test-Path -LiteralPath $folder) { [IO.Directory]::Delete($folder) }
+    }
     if (Test-Path -LiteralPath "$data\FinEduApp") { [IO.Directory]::Delete("$data\FinEduApp") }
     [IO.Directory]::Delete($data.FullName)
 }

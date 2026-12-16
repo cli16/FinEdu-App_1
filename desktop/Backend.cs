@@ -24,6 +24,9 @@ internal record ModelInfo(string Id, string Name, string[] Levels, string? Defau
     }
 }
 internal record JobInfo(string Id, string State, string Answer, string Error, string? Reasoning = null);
+internal record StudyRound(int Number, double Score, DateTimeOffset Time, string[] Topics, string[] Mistakes, string Feedback);
+internal record StudySnapshot(int Total, StudyRound[] Rounds, int ReportEnd, string Report, bool Generating, string Note);
+internal record StudyNote(string Note);
 internal sealed record ChatTurn(
     [property: JsonPropertyName("role")] string Role,
     [property: JsonPropertyName("content")] string Content);
@@ -113,6 +116,12 @@ internal sealed class Backend : IDisposable
     public async Task<ModelInfo[]> Models(CancellationToken ct) =>
         (await Send<ModelList>(HttpMethod.Get, "models", null, ct)).Models;
     public Task<JobInfo> Poll(string id, CancellationToken ct) => Send<JobInfo>(HttpMethod.Get, $"jobs/{id}", null, ct);
+    public Task<StudySnapshot> Workspace(int end, CancellationToken ct) =>
+        Send<StudySnapshot>(HttpMethod.Get, $"workspace?end={end}", null, ct);
+    public Task<StudyNote> SaveNote(string note, CancellationToken ct) =>
+        Send<StudyNote>(HttpMethod.Post, "workspace/note",
+            new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(new { note }))
+            { Headers = { ContentType = new("application/json") } }, ct);
     public Task<JobInfo> Cancel(string id, CancellationToken ct) => Send<JobInfo>(HttpMethod.Delete, $"jobs/{id}", null, ct);
     public Task<Status> Status(CancellationToken ct) => Send<Status>(HttpMethod.Get, "status", null, ct);
     public Task<AuthState> AuthState(CancellationToken ct) => Send<AuthState>(HttpMethod.Get, "auth/state", null, ct);

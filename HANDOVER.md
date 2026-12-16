@@ -7,9 +7,10 @@
 
 - 产品：**FinEdu**（仓库文件夹仍叫 `FinEdu-App-main`，可执行文件/命名空间/数据目录仍是 `FinEduApp`，这是有意的兼容决定，不要改）。
 - 形态：Windows 桌面应用 = WPF（.NET 8，`desktop/`）+ 本机 FastAPI 子进程（Python 3.11+，`backend/`）。Python 子进程只监听 `127.0.0.1` 随机端口，由 WPF 启动并管理生命周期。
-- 功能：知识答疑（**多轮对话**：会话记录、对话气泡、追问带 `history`、失败/取消轮次不进入后续上下文、复制对话）/ 备课设计 / 练习生成 / 作业点评（后三种为**独立单次任务**）；对话气泡与单次结果均支持离线 **Markdown + LaTeX 数学公式渲染**；模型返回的**思考过程**以可折叠面板展示（单次任务共用一个、对话每轮各一个，点击表头展开/收起，思考不进入复制与上下文）；左侧记录支持右键「重命名… / 复制内容 / 删除… / 清空全部历史…」；可并行提交、排队、取消、复制结果；模型列表与思考档位从 DeepSeek `/models` 读取，生成请求不再写死 4096 tokens；思考档位用青蓝紫波带 + 白色星芒圆钮的滑块浮层选择（仅风格参考 Codex，不参考或移植其他开源项目；C#/WPF 自绘，见 `THIRD_PARTY_NOTICES.md`）。
+- 功能：知识答疑（**多轮对话**：会话记录、对话气泡、追问带 `history`、失败/取消轮次不进入后续上下文、复制对话）/ 备课设计 / 练习生成 / 作业点评（后三种为**独立单次任务**）；对话气泡与单次结果均支持离线 **Markdown + LaTeX 数学公式渲染**；模型返回的**思考过程**以可折叠面板展示（单次任务共用一个、对话每轮各一个，点击表头展开/收起，思考不进入复制与上下文）；左侧记录支持右键「重命名… / 复制内容 / 删除… / 清空全部历史…」；可并行提交、排队、取消、复制结果；模型列表与思考档位从 DeepSeek `/models` 读取，生成请求不再写死 4096 tokens；思考档位用青蓝紫波带 + 白色星芒圆钮的滑块浮层选择（仅风格参考 Codex，不参考或移植其他开源项目；C#/WPF 自绘，见 `THIRD_PARTY_NOTICES.md`）；**练习生成**完成后结果区显示「文本」+「文件交付」：在 `%LOCALAPPDATA%\FinEduApp\deliveries\` 生成 Markdown（在应用内 `DocumentWindow` 预览，可交给系统程序打开）、Word（`.docx`）与 A4 分页 PNG（后两者用系统默认程序外部打开）。
 - 密钥：DeepSeek 密钥无界面入口，由后端在登录时从环境变量 `FINEDU_DEEPSEEK_KEY` 读取，用 DPAPI + 登录账户口令派生熵封装写入 `%LOCALAPPDATA%\FinEduApp\secret.dpapi`；前端从不读回密钥。账户：内置 `teacher`、`student` 两个 demo 账户（密码同账户名，输入式登录），口令只存加盐哈希，启动需登录。
-- 当前验证：**43 项离线自动化测试通过**（service 23、framing 5、metadata 5、auth 10）；构建 0 警告 0 错误；UI 侧另有本地 mock 服务的 UIA 冒烟（思考面板展开/收起、无思考模型不出面板、对话各轮独立，41 项断言；输入式双账户登录/切换/错误口令/环境变量密钥/断线恢复/对话与思考面板，49 项断言）。真实 DeepSeek 联机验收独立进行，自动化使用模拟服务与假密钥。
+- 学生「最近状态」：侧栏固定上次成功的阶段评价摘要，进入工作区查看折线图、逐轮错题、点评和学习记忆。学生评分与报告独立于会话列表，按 §3 持久化。
+- 离线自动化测试 49 项（service 23、framing 5、metadata 5、auth 10、workspace 6）。`tests/ui_login.ps1 -StudyPreview` 在临时目录验证登录、工作区、记忆保存、重启与错题切换，并更新 `FinEdu-workspace.png`。真实 DeepSeek 联机验收独立进行，自动化使用模拟服务与假密钥。
 - 构建前查看 `git status` 并关闭正在运行的 `FinEduApp.exe` 实例。
 
 ## 1. 路径与快速命令
@@ -45,11 +46,16 @@ Get-Process FinEduApp -ErrorAction SilentlyContinue
 |---|---|---|
 | `app-meta.json` | 程序元数据（`name`/`version`/`codename`/`description`），前端启动时读取 | 仓库根目录副本优先；构建会把根副本拷到 exe 旁；改后**重启生效**，无需重编译 |
 | `desktop/AppMeta.cs` | 元数据加载与清洗（根优先→exe 旁回退；缺失/损坏回退默认；codename 白名单式清洗） | 与 `tests/test_metadata.py`、`README.md`「程序元数据」同步 |
-| `desktop/MainWindow.xaml` / `.xaml.cs` | 主界面、四种模式（选中标记滑动与文案淡入动画）、会话记录/任务列表、多轮对话与气泡、右键菜单、重命名/复制/删除/清空、轮询、取消、后端断连恢复、窗口适配、`ApplyMeta` | **最热文件**；同一时间只允许一个 AI 改；不要改 `Title`/`AutomationId` 约定（见 §8）；对话/历史规则见 §3、§6 |
+| `desktop/MainWindow.xaml` / `.xaml.cs` | 主界面、四种模式（选中标记滑动与文案淡入动画）、会话记录/任务列表、多轮对话与气泡、右键菜单、重命名/复制/删除/清空、轮询、取消、后端断连恢复、窗口适配、`ApplyMeta`、练习生成「文本 + 文件交付」（`EnsureDelivery`、`OpenDeliveryFile`、`OpenDeliveryFolder`、`DeliveryPanel`/`AnswerLabel`） | **最热文件**；同一时间只允许一个 AI 改；不要改 `Title`/`AutomationId` 约定（见 §8）；对话/历史规则见 §3、§6；交付区规则见 §9 |
 | `desktop/MarkdownView.xaml` / `.xaml.cs` | 离线 Markdown + LaTeX 展示控件（用于单次任务 `Answer` 与对话气泡 `Body`）；支持 `Compact`/`InvertSurface`/`IsError`/`PlainMode`、原文同步 `AutomationProperties.Name`、气泡内滚轮转发 | 保持 `Answer`/`Body` 的 `AutomationId` 与 `Name`（原始 Markdown 文本）；复制动作读原始文本而非渲染树 |
 | `desktop/ThinkingPanel.xaml` / `.xaml.cs` | 思考过程折叠面板：`Text`/`IsExpanded` 两个 DP，表头显示「思考过程 · N 字 · 已收起/已展开」，正文限高 220px 内滚动并转发滚轮到外层；`Text` 为空时整体隐藏 | 单次任务结果区是共享实例（`AnswerThinking`），对话气泡内是每轮实例；内容变化自动收起、同内容保持展开状态（轮询重渲染依赖这一点）；正文用纯 `TextBlock` 而非 `MarkdownView`；思考内容不得进入复制文本、`history` 或会话记录 |
 | `desktop/MarkdownRenderer.cs` | 基于 `Markdig 1.6.0` 的 WPF `FlowDocument` / `InlineCollection` 渲染器（标题、列表、任务清单、引用、圆角 GFM 表格、带复制按钮的代码块、行内/块级公式） | 不启用下标/上标扩展（防误伤 `5~10`）；禁用远端图片自动拉取；链接仅允许 `http/https` |
 | `desktop/LatexRenderer.cs` | LaTeX 预处理（保护代码/货币、转 `\(...\)`/`\[...\]`）、归一化（`aligned`/`cases`/矩阵/常用命令/裸 CJK）与基于 `WpfMath 2.1.0` 的有界缓存矢量渲染（256 条、4000 字符上限） | 保持零反射基线探针与异常降级（回退等宽源码）；勿移除长度与缓存上限 |
+| `desktop/LatexText.cs` | LaTeX → Unicode 可读文本（供 Word 导出）：分数/根式/上下标/希腊字母/运算符/函数名/常见环境与文本命令，未知命令保留名称 | 仅用于 DOCX 导出，不抛异常（回退原文）；Markdown/PNG 仍走 WpfMath 矢量渲染；与后端无关 |
+| `desktop/MarkdownDocx.cs` | 手写 OOXML（无新依赖）：Markdig 语法树 → 7 个 zip 部件、A4 页面、标题/段落/代码/引用/列表/表格/公式与内联样式；公式经 `LatexText.ToPlain` 转线性文本 | 保持 ZIP 可被 Word 打开；样式/表宽调整同步 README「文件交付」与 §8；不下载远端图片 |
+| `desktop/PngDocumentRenderer.cs` | 复用 `MarkdownRenderer` 的 FlowDocument 分页 → `RenderTargetBitmap`（A4 794×1123 DIP、边距 56、15px、192 DPI→1588×2246 px、最多 20 页、白底合成） | 必须在 UI 线程调用；`RenderPage` 的绘制坐标是 DIP（`Rect(0,0,794,1123)`），不要用像素尺寸否则 2× 裁切；改页面尺寸同步 README/§8/§9 |
+| `desktop/Delivery.cs` | `DeliveryBuilder.Build(prompt, answer, jobId)` 生成 `%LOCALAPPDATA%\FinEduApp\deliveries\<标题>_<jobId8>\` 下的 `.md`（`# 标题\n\n正文`）、`.docx`、`-page-NN.png`；`DeliveryFile`/`DeliveryPackage`（含 `Error`）；`DeliveryOpen.Reveal/External` | 仅 `quiz` 调用（`MainWindow.EnsureDelivery`）；标题取首行前 24 字符并清洗非法字符；每个格式独立 try/catch，失败只进 `DeliveryPackage.Error` 不抛；改目录/命名同步 README 与 §8 |
+| `desktop/DocumentWindow.xaml` / `.xaml.cs` | 应用内 Markdown 文档预览窗（920×760，`TitleText`、`MetaText`、`DocumentOpenExternal`、`DocumentClose`、`DocumentContent`=MarkdownView 原文） | 仅 Markdown 交付卡片打开（`ShowDialog`、Owner=主窗、`ShowInTaskbar=False`）；Word/PNG 走 `DeliveryOpen.External`；`OpenExternalClick` 失败弹「打开失败」；改 UIA id 同步 §8 |
 | `desktop/RenameWindow.xaml` / `.xaml.cs` | 重命名会话对话框（`NameBox` 最多 80 字符、空名称提示、`NewTitle` 返回） | 由 `MainWindow.MenuRename` 打开；改 UIA 名称同步 §8；`CaptionButtons` 复用；不要改成直接改 `Entry.Title` 的快捷入口（重命名逻辑集中在 `RenameEntry`） |
 | `desktop/ModelMenu.xaml` / `.xaml.cs` | 输入区右下的「模型与思考」胶囊与浮层菜单（模型/思考两行入口、模型列表与刷新、思考滑块宿主、恢复默认、主菜单/子视图与 Esc 层级） | 只做展示与事件回调（`ModelPicked`/`EffortPicked`/`ResetRequested`/`RefreshRequested`）；状态与 `/models` 请求在 `MainWindow.xaml.cs`；显式 `none`（关闭）不能被归一成默认档；浮层宽度按视图自适应（主菜单/模型 360、思考滑块 316，`MenuSurfaceWidth`/`EffortSurfaceWidth`）且右对齐胶囊；思考视图内嵌 `EffortSlider`，选档保持打开、选模型关闭；改 UIA id 同步 §8 |
 | `desktop/EffortSlider.cs` | 思考等级滑块控件：青蓝紫矢量波带 + 白色星芒旋钮；点击/拖动（拖动中实时预览档位与选中刻度，松手吸附提交）、键盘 `←`/`→`/`Home`/`End`；`EffortChosen` 回调；`SetState(options, currentEffort, enabled)` | 布局/视觉常量集中在顶部（当前 `PreferredHeight 82`、`TrackTop 10`、`TrackHeight 26`、`TicksCenterY 54`、`NameTop 66`、`KnobRadius 14`、`KnobCenterY 23` 等）；固定青蓝紫渐变（无家族主题/角色精灵/速度线）；改尺寸须同步 `ModelMenu.xaml` 的 `EffortControl.Height`、`ModelMenu.xaml.cs` 的 `EffortSurfaceWidth` 与 §7 轨道几何；设计仅风格参考 Codex，不参考或移植其他开源项目（见 `THIRD_PARTY_NOTICES.md`）；`EffortSlider` 是 Grid，无 AutomationPeer，UIA 只能看到 `EffortName`（§8） |
@@ -86,6 +92,8 @@ Get-Process FinEduApp -ErrorAction SilentlyContinue
 | POST | `/auth/login?username=<账户>` | Query = 账户名；Body = DPAPI 封装的 UTF-16LE 口令（上限 4096） | 200 `{token, username}` | 未知账户/口令错误 → 401 `账号或密码不正确。`；口令不合规 → 400；解密失败 → 400；同一账户 60 秒内 5 次失败 → 429；账户文件不可用 → 503 |
 | DELETE | `/auth/logout` | — | `{authenticated:false}` | 作废当前令牌、取消进行中任务并清除内存中的密钥 |
 | GET | `/status` | — | `{configured, loadError, stored}` | 无密钥内容；`loadError` = 环境变量无效或密文解不开；`stored` = 密钥已按账户加密保存（仅本次运行时为 false） |
+| GET | `/workspace?end=0` | 可选末轮，0 代表最新 | `{total,rounds,report,reportEnd,note,generating}` | 仅 student，按保存顺序返回截至指定轮次的最近 10 轮；评价取全局最新成功批次，生成中继续显示旧结果 |
+| POST | `/workspace/note` | `{note}` 最多 500 字符 | `{note}` | 仅 student；空串清除手填目标，不改成绩与报告 |
 | GET | `/models` | — | `{models:[{id,name,levels,defaultLevel,limit,contextWindow}]}` | 读取当前密钥可用的文本模型；换密钥清除目录，需要重新获取 |
 | POST | `/jobs` | `{mode, prompt, model, effort, history?}`；`mode ∈ tutor/lesson/quiz/review`；`prompt` 1–8000 字符（trim 后非空）；`history` 可选，`[{role: user\|assistant, content: 1–8000}]`，最多 24 条，`len(prompt)+sum(len(content)) ≤ 28000` | 202 `{id, state, answer, reasoning, error}` | 未配置密钥或模型不在目录 → 409；思考档位不支持 → 422；`history` 过长 → 422 `对话上下文过长，请新建对话。`；槽位满（15）→ 429；体校验失败统一 → 422 `请检查任务类型、输入长度、对话历史及所选模型参数。` |
 | GET | `/jobs/{id}` | — | `{id, state, answer, error}` | 不存在/已清理 → 404 |
@@ -96,7 +104,9 @@ Get-Process FinEduApp -ErrorAction SilentlyContinue
 - 错误文案（`detail`，前端原样显示）：`请先登录。`、`请先配置 DeepSeek 密钥。`、`任务队列已满，请等待或取消其他任务。`、`任务不存在或已过期。`、`请检查任务类型、输入长度及所选模型参数。`、`密码长度需为 1–128 位，且不含控制字符。`、`密码解密失败，请重新输入。`、`账号或密码不正确。`、`登录尝试过多，请稍后再试。`、`账户数据不可用，请检查本地账户文件。`、`拒绝访问。`、`请求大小无效。`
 - DeepSeek 密钥为账户绑定变量：登录时按该账户口令派生熵读取环境变量 `FINEDU_DEEPSEEK_KEY`（有效则用 DPAPI + 该账户口令派生熵重新封装写入 `%LOCALAPPDATA%\FinEduApp\secret.dpapi`），否则用该账户口令派生熵解开已存密文；切换账户后若未设置环境变量，上一账户封装的密文解不开（界面提示密钥不可用），设置环境变量并重启即可为新账户重新封装；密钥变化会取消进行中任务并清空模型目录；未配置时 `/models`、`/jobs` 返回 409 `请先配置 DeepSeek 密钥。`。旧的 `key.dpapi` 不再读取。
 - 生成失败文案（写入 `job.error`）为固定中文提示，不透传远端错误正文。`finish_reason == "length"` 时保留部分答案并提示截断；如果没有正文，则提示降低思考等级或缩小范围。
-- 上游请求体按界面选择生成：`model` 来自 `/models`，`reasoning_effort` 来自思考滑块当前档位。思考关闭时只发送 `thinking={"type":"disabled"}`，不发送 `reasoning_effort`。存在远端 `max_output_tokens` 时原样作为 `max_tokens`，否则不发送该字段。不自动续写或增加计费请求；答案中若出现明文密钥会被替换为 `[已隐藏]`。
+- 上游请求体按界面选择生成：`model` 来自 `/models`，`reasoning_effort` 来自思考滑块当前档位。思考关闭时只发送 `thinking={"type":"disabled"}`，不发送 `reasoning_effort`。存在远端 `max_output_tokens` 时原样作为 `max_tokens`，否则不发送该字段。不自动续写；除下述阶段评价外不增加计费请求；答案中若出现明文密钥会被替换为 `[已隐藏]`。
+- `backend/workspace.py`：`student` 的 `review` 末行 `FINEDU_GRADE:` JSON 经校验后按 job ID 去重写入账户目录 `workspaces/student/learning.sqlite3`。内容用 Windows DPAPI + 学生盐保护；不存原始请求、思考或聊天历史。`tutor/quiz` 使用目标、最近评价摘要和有错题轮次知识点。`GET/DELETE /jobs/{id}` 仅允许同账户操作；前端 `Entry.Owner` 同步过滤。
+- 每第 5 轮先提交成绩并使点评可读，再复用调度槽和本轮生成参数额外请求一次内部 `progress`（不开放给 `/jobs`）。按轮次而非返回时间选择最新成功报告；中断/失败不重发。`desktop/StudentWorkspace.xaml(.cs)` 在 `generating` 时轮询，切账户作废旧请求。UIA：`StudyButton`、`StudyPreview`、`Grade_<轮次>`、`RoundMistakes`、`ReportTitle`、`ReportBody`、`MemoryInput`、`SaveMemory`、`BackToTasks`。
 - 多轮对话（仅知识答疑）：`history` 只由前端在当前对话的**已成功完成**轮次中构造（失败的提问/回答、取消的提问、错误气泡与进行中的轮次都不发送），单次任务（lesson/quiz/review）即使带 `history` 也会原样透传（前端不发送）。`agent.generate` 组装 `messages = [system, *history, {user: prompt}]`；tutor 模式在系统提示词末尾始终追加 `MULTI_TURN_NOTE`（`这是多轮对话：请结合上文回答当前问题，不要重复已经讲过的内容。`，含无历史首轮，由 `tests/test_service.py` 固化）；其余模式不追加。前端截断预算：每条 ≤8000（超长截断为 `…（已截断）`，按 UTF-16 代理对安全回退）、合计 ≤20000、最多 24 条，从最新轮次向前取并保持 `user/assistant` 顺序；后端 28000 字符上限仍为最终防线。
 
 ## 4. 红线（任何 AI 都不要做）
@@ -105,11 +115,12 @@ Get-Process FinEduApp -ErrorAction SilentlyContinue
 2. **不弱化后端边界**：不开放 `docs/openapi`、不放宽 `X-FinEdu-Session`/`Origin`/大小限制、不开启代理/重定向（`trust_env=False`、`UseProxy=false`、`AllowAutoRedirect=false`）、不把上游错误正文透传给前端、后端仍只绑 `127.0.0.1`、仍单进程（多 worker 会破坏调度器状态）。
 3. **不要改**：exe 名 `FinEduApp.exe`、命名空间 `FinEduApp`、数据目录 `%LOCALAPPDATA%\FinEduApp`、`Start.cmd` 文件名；不要重新加回顶部 `deepseek-flash` 胶囊（用户明确要求去掉）；不要提交 `bin/`、`obj/`、`.venv/`、`.tools/`、`*.dpapi`、个人截图/临时调试文件；不要删除用户的 `%LOCALAPPDATA%\FinEduApp\key.dpapi`（除非清理自己测试产生的假密钥并确认）；不要删除或改写 `account.json`、`secret.dpapi`（删掉账户文件会丢失旧账户数据，并在下次启动重新生成两个 demo 账户）。
 4. **不要同时**：两个 AI 同时 `dotnet build` 到同一 `desktop\bin`；同时启动多个 app 实例；一边改 `app-meta.json` 一边跑 `tests/test_metadata.py`（测试读仓库根文件）；同时改同一个共享文件（见 §5）。
-5. **UI 文案与交互**：中文界面、固定错误提示、`AutomationId`（`BrandName`、`VersionPillText`、`KeyState`、`Account`、`Run`、`Stop`、`Copy`、`LengthLabel`、`Question`、`Hint`、`Example`、`Prompt`、`History`、`NoHistory`、`Counter`、`ResultTitle`、`ResultStatus`、`ConversationScroll`、`ConversationList`、`Empty`、`EmptyText`、`Answer`、`ThinkingToggle`、`ThinkingBody`、`ModelPill`、`PillModel`、`PillEffort`、`ModelRow`、`EffortRow`、`ResetDefault`、`ModelsBack`、`RefreshModels`、`ModelOption_<id>`、`EffortBack`、`EffortName`、`EffortHint`、`NoticeText`、`RetryModels`、`ModelsNotice`、`NameBox`；右键菜单项文本 `重命名…`/`复制内容`/`删除…`/`清空全部历史…`；重命名窗口 `重命名会话`、按钮 `保存`/`取消`）被冒烟脚本/UIA 使用，改名前先全仓搜索并同步说明；思考子视图已改为滑块，不再有 `EffortOption_*` 行；`EffortSlider` 为 Grid、无 AutomationPeer，`ThinkingPanel`（UserControl）同样无独立 peer，UIA 只能看到其中的 `ThinkingToggle` 按钮与 `ThinkingBody` 滚动区；最小窗口 950×660、默认 1160×790。
+5. **UI 文案与交互**：中文界面、固定错误提示、`AutomationId`（`BrandName`、`VersionPillText`、`KeyState`、`Account`、`Run`、`Stop`、`Copy`、`LengthLabel`、`Question`、`Hint`、`Example`、`Prompt`、`History`、`NoHistory`、`Counter`、`ResultTitle`、`ResultStatus`、`ConversationScroll`、`ConversationList`、`Empty`、`EmptyText`、`Answer`、`AnswerLabel`、`DeliveryFolder`、`DeliveryHint`、`DeliveryList`、`DeliveryError`、`DeliveryOpen_markdown`、`DeliveryOpen_docx`、`DeliveryOpen_png_<n>`、`ThinkingToggle`、`ThinkingBody`、`ModelPill`、`PillModel`、`PillEffort`、`ModelRow`、`EffortRow`、`ResetDefault`、`ModelsBack`、`RefreshModels`、`ModelOption_<id>`、`EffortBack`、`EffortName`、`EffortHint`、`NoticeText`、`RetryModels`、`ModelsNotice`、`NameBox`、`DocumentContent`、`TitleText`、`MetaText`、`DocumentOpenExternal`、`DocumentClose`；右键菜单项文本 `重命名…`/`复制内容`/`删除…`/`清空全部历史…`；重命名窗口 `重命名会话`、按钮 `保存`/`取消`）被冒烟脚本/UIA 使用，改名前先全仓搜索并同步说明；思考子视图已改为滑块，不再有 `EffortOption_*` 行；`EffortSlider` 为 Grid、无 AutomationPeer，`ThinkingPanel`（UserControl）与 `DeliveryPanel`（Border）同样无独立 peer，UIA 只能看到其中的按钮/卡片/文本；最小窗口 950×660、默认 1160×790。
 6. **不要把真实 API Key、学生个人信息写进任何文件/提交/截图**。
 7. **第三方许可**：`THIRD_PARTY_NOTICES.md` 中 Markdig、WpfMath/XamlMath.Shared 的许可与声明不得删除或含糊化；思考档位滑块为项目自有 WPF 自绘设计，仅风格参考 Codex，不参考或移植其他开源项目，不要引入或声称移植其他开源项目的代码/素材；新增外部依赖或素材时同步更新声明。
 8. **对话历史规则**：不要把失败/取消的提问或回答、错误气泡、进行中轮次送入 `history`；不要放宽后端的 `24 条`/`28000 字符`/`8000 字符单项` 上限；不要在前端把 `history` 持久化；改 `history` 契约必须同步前后端与测试（§3、§6）。
 9. **账户与鉴权**：不要放宽 `X-FinEdu-Auth` 要求或把 `/auth/*` 之外的路由加入免鉴权名单；不要明文存储或回显口令；不要让令牌落盘；口令哈希与密钥密文都必须保持原子写与大小上限；不要移除输入式账户与内置 demo 账户 `teacher`/`student`，或加回 `/auth/setup`（用户明确要求输入式双 demo 账户）；改 `/auth` 契约必须同步前后端与 `tests/test_auth.py`。
+10. **文件交付边界**：只有练习生成生成 `.md/.docx/.png`（目录固定 `%LOCALAPPDATA%\FinEduApp\deliveries`，不要做成任意可配置路径或暴露到 HTTP 接口）；`.docx` 必须可被 Word 打开、PNG 分页不得裁切；Markdown 只用 `DocumentWindow` 内建渲染，docx/png 只走系统默认程序；不要把交付文件内容写入会话记录/后端接口；交付文件不自动删除。
 
 ## 5. 多 AI 并行分工（关键）
 
@@ -117,14 +128,14 @@ Get-Process FinEduApp -ErrorAction SilentlyContinue
 
 | 工作包 | 建议 owner 写域 | 不要碰 | 适用任务 |
 |---|---|---|---|
-| **A. 桌面界面/交互** | `desktop/MainWindow.xaml`、`MainWindow.xaml.cs`、`RenameWindow.*`、`ModelMenu.*`、`EffortSlider.cs`、`ThinkingPanel.*`、`LoginWindow.*`、`SettingsWindow.*`、`KeySettings.*`、`CaptionButtons.*`、`App.xaml*` | `backend/*`、`Backend.cs`、`Start.cmd` | 布局/主题/模式/快捷键/会话列表/多轮对话与右键管理/结果区/窗口行为/模型与思考浮层/思考滑块视觉/登录闸门与左下角账户/设置窗口与可折叠侧栏 |
+| **A. 桌面界面/交互** | `desktop/MainWindow.xaml`、`MainWindow.xaml.cs`、`RenameWindow.*`、`ModelMenu.*`、`EffortSlider.cs`、`ThinkingPanel.*`、`LoginWindow.*`、`SettingsWindow.*`、`KeySettings.*`、`Delivery.cs`、`DocumentWindow.*`、`MarkdownDocx.cs`、`LatexText.cs`、`PngDocumentRenderer.cs`、`CaptionButtons.*`、`App.xaml*` | `backend/*`、`Backend.cs`、`Start.cmd` | 布局/主题/模式/快捷键/会话列表/多轮对话与右键管理/结果区/窗口行为/模型与思考浮层/思考滑块视觉/登录闸门与左下角账户/设置窗口与可折叠侧栏/练习生成文件交付 |
 | **B. 桌面服务层** | `desktop/Backend.cs`、`desktop/FinEduApp.csproj`、`app.manifest` | 后端文案/契约（需与 C 对齐）、`MainWindow.xaml.cs` | 启动握手/重启/HTTP 超时/账户认证与口令 DPAPI 封装/程序集版本 |
 | **C. 后端** | `backend/*.py`、`tests/test_service.py`、`tests/test_framing.py` | `desktop/*` | 调度/超时/错误映射/提示词/模型/鉴权/大小限制/多轮 `history` 契约 |
 | **D. 启动脚本/环境** | `Start.cmd`（仓库根；根目录 wrapper 仅在必要时） | `.venv`/`.tools` 内容（不提交） | 首次安装、修复 venv、SDK/Runtime 探测、启动提示 |
 | **E. 元数据/文档** | `app-meta.json`、`desktop/AppMeta.cs`、`README.md`、`CHANGELOG.md`、`FinEdu-preview.png`、`FinEdu-chat.png`、`FinEdu-menu.png`、`FinEdu-effort.png`、`THIRD_PARTY_NOTICES.md`、`HANDOVER.md` | 业务逻辑文件 | 品牌/版本/代号/元数据字段/文档/预览图/第三方声明 |
 | **F. 测试/QA** | 新增测试文件（如 `tests/test_ui_*.py`、`tests/ui_smoke.ps1`）、独立验证报告 | 不改他人测试与源码（发现问题交 owner 修） | 回归矩阵、边界、UIA 冒烟、发布前验收 |
 
-**共享文件清单（必须串行/单一写者）**：`CHANGELOG.md`（各包在顶部 `## [版本]` 下追加自己的条目；合并冲突按版本号排）、`README.md`、`app-meta.json`（E 包 owner）、`desktop/MainWindow.xaml` / `MainWindow.xaml.cs`、`desktop/RenameWindow.*`、`desktop/ModelMenu.*`、`desktop/EffortSlider.cs`、`desktop/ThinkingPanel.*`（A 包）、`desktop/Backend.cs`（B 包）、`tests/test_service.py` / `tests/test_framing.py`（C 包）、`FinEdu-preview.png` / `FinEdu-chat.png` / `FinEdu-menu.png` / `FinEdu-effort.png`（UI 变更后由 A/E 统一重截）、`THIRD_PARTY_NOTICES.md`（许可说明变更时同步）。
+**共享文件清单（必须串行/单一写者）**：`CHANGELOG.md`（各包在顶部 `## [版本]` 下追加自己的条目；合并冲突按版本号排）、`README.md`、`app-meta.json`（E 包 owner）、`desktop/MainWindow.xaml` / `MainWindow.xaml.cs`、`desktop/RenameWindow.*`、`desktop/ModelMenu.*`、`desktop/EffortSlider.cs`、`desktop/ThinkingPanel.*`、`desktop/Delivery.cs`、`desktop/DocumentWindow.*`、`desktop/MarkdownDocx.cs`、`desktop/LatexText.cs`、`desktop/PngDocumentRenderer.cs`（A 包）、`desktop/Backend.cs`（B 包）、`tests/test_service.py` / `tests/test_framing.py`（C 包）、`FinEdu-preview.png` / `FinEdu-chat.png` / `FinEdu-menu.png` / `FinEdu-effort.png`（UI 变更后由 A/E 统一重截）、`THIRD_PARTY_NOTICES.md`（许可说明变更时同步）。
 
 **并行操作纪律**
 - 构建：先关掉正在运行的 `FinEduApp.exe`；`dotnet build` 串行执行（输出目录文件锁）。构建完再启动 app。
@@ -231,6 +242,7 @@ Set-Location 'C:\Users\akanexxxx\Documents\Project\FinEdu-App-main'
 - 对话：知识答疑使用底部 `Composer`，`ChatActions` 打开示例、清空和新建操作。首轮提交后 `ResultTitle` 显示会话标题，`ConversationList` 内每轮两条消息（右侧问题、左侧回答），`ResultStatus=已完成`、`Copy=复制对话`；回答下可单独复制正文。`Prompt` 提交后清空，`Run` 为发送箭头，排队或生成期间换成 `ChatStop`。上翻时可用 `JumpToLatest` 回到底部。模拟请求的 `messages` 为 `[system, 历史 user/assistant…, 当前 user]`，每轮系统提示词均带多轮提示。取消后显示「已取消生成。」且用户气泡变淡；失败或取消轮次不得进入追问的 `messages`。新建对话显示示例，切换模式取消旧条目选中。单次模式仍用上方输入区和结果区 `Stop`。底部隐私提示按内容区居中。
 - 右键历史行：`重命名…` 打开 Window「重命名会话」（`NameBox` 预填当前标题，最多 80 字符，空名提示「名称不能为空。」，`保存`/`取消`）；`复制内容` 对话格式为 `你：…\n\nAI：…`（跳过失败/取消轮次）、单次任务为 `问题：…\n\n回答：…`；`删除…` 弹「确认删除」MessageBox（按钮是原生对话框，不在主窗 UIA 树，用坐标或回车确认）；`清空全部历史…` 弹「确认清空」，确认后 `NoHistory` 可见、`Counter` 空、活动任务被取消；右键空白区不弹菜单。注意：WPF ListBox 右键点击行会原生改变选中，这是预期行为。
 - 思考滑块：进入思考视图后 `EffortName` 文本为当前档位（`关闭/低/中/高/最高`），`trackX = EffortName.X`、`trackCenterY = EffortName.Y - 43`（宽 302 = Surface 316 − 2×6 边距 − 2）。真实鼠标点轨道 `x = trackX + 14 + i/(count-1)*(trackWidth-28)` 应选中第 i 档，label 与胶囊（`PillEffort`）同步、浮层保持打开；拖动时 label 与选中刻度实时跟随最近档位、胶囊在松手后才更新；键盘 `←/→` 切一档、`Home/End` 到两端并直接提交；拖动中按 Esc/点外部/失活会回滚、不提交。无档位模型（如 `mock-chat`）`EffortRow` 禁用、`PillEffort` 隐藏、`EffortName` 显示 `无档位`；模型切换后回到新模型默认档；滑块使用青蓝紫波带与白色星芒圆钮（无 runner 家族/角色精灵），`deepseek-chat` 无档位时只显示静态胶囊。
+- 文件交付（仅练习生成）：提交含标题、列表、表格、公式、代码块的练习请求；完成后结果区出现 `AnswerLabel`（「文本」）与 `DeliveryPanel`（Border，无 AutomationPeer；用 `DeliveryFolder`/`DeliveryHint`/`DeliveryList`/卡片是否存在与 `IsOffscreen` 判定），卡片为 `DeliveryOpen_markdown`/`DeliveryOpen_docx`/`DeliveryOpen_png_<n>`（按钮，含格式、文件名、大小）。文件位于 `%LOCALAPPDATA%\FinEduApp\deliveries\<标题>_<任务 ID 前 8 位>\`：`.md` 以 `# 题面首行` 开头，`.docx` 为有效 ZIP/OOXML（`word/document.xml` 含标题/表格/公式线性文本），PNG 为 1588×2246 的 A4 分页且正文不被裁切。点 Markdown 卡片打开 `DocumentWindow`（标题 `FinEdu 文档预览`、`TitleText=文档预览 · <文件名>`、`DocumentContent` 为原文并渲染 Markdown/LaTeX，`DocumentClose` 关闭，「用系统程序打开」调系统默认程序）；点 Word/PNG 卡片走系统默认程序（无关联时系统提示或「打开失败」）；「打开文件夹」调 explorer；切换知识答疑/其他模式后交付区隐藏，切回练习记录恢复；`Answer` 文本与 `Copy`/复制结果不变；其他模式与对话不显示交付区。
 - 关闭：优先 UIA `WindowPattern.Close()` 或 `CloseMainWindow()`；确认 `FinEduApp` 与 `python` 进程均退出。
 - 后端起停：应用运行期应有 2 个 `python.exe`（`-m backend` 的 launcher + uvicorn 子进程）；关闭窗口后应为 0。直接单独调试后端时，`python -m backend` 需要按 §3 的握手读取首行并保持 stdin 打开；更简单是复用 `tests/test_service.py` 里的 `create_app(..., transport=...)` 模式。
 
@@ -247,6 +259,7 @@ Set-Location 'C:\Users\akanexxxx\Documents\Project\FinEdu-App-main'
 - [ ] 改动涉及 UI：`FinEdu-preview.png` 已重截且无其他窗口/覆盖层
 - [ ] 改动涉及对话/菜单：`FinEdu-chat.png`（多轮对话）与 `FinEdu-menu.png`（右键菜单）已重截；`FinEdu-preview.png` 为无密钥初始态
 - [ ] 改动涉及滑块：`FinEdu-effort.png` 已重截（1160×790、无遮挡）；`THIRD_PARTY_NOTICES.md` 已同步
+- [ ] 改动涉及练习生成交付：`Delivery`/`DocumentWindow` UIA 冒烟通过（`.md` 预览、docx/png 外部路径、切换恢复）；`deliveries\` 不提交；README「文件交付」、CHANGELOG 与 §8 已同步
 - [ ] `CHANGELOG.md` 已更新；`README.md` 与实际行为一致；`HANDOVER.md` 如有流程变化已更新
 - [ ] `git status` 干净；无构建产物/临时文件/真实密钥被提交
 
@@ -260,7 +273,7 @@ Set-Location 'C:\Users\akanexxxx\Documents\Project\FinEdu-App-main'
 | `VersionPillText` | 胶囊文本（`ALPHA`/`BETA`/其他大写） | 隐藏时 offscreen，需过滤 |
 | `KeyState` | `尚未配置密钥（设置环境变量 FINEDU_DEEPSEEK_KEY 后重启）` / `已配置 · 账户绑定加密保存` / `已配置 · 仅本次运行（加密保存失败）` / `密钥不可用，请检查环境变量 FINEDU_DEEPSEEK_KEY 后重启。` / 断开/读取失败提示 | 文本随后端/密钥状态变化 |
 | `Account` / `Settings` / `Run` / `Stop` / `Copy` | 账户按钮（视觉为圆形内置头像 + 账户名 `AccountName`；无障碍名称 `已登录：teacher` / `已登录：student`，未登录时 `未登录`、令牌失效时 `登录已失效`；初始 `正在登录…`）/ 设置按钮（打开设置窗口）/ 提交 / 取消 / 复制按钮 | `Run` 需配置密钥、选好模型且输入非空；`Account` 点击重连本地服务、重新登录，已登录时可在 `teacher` 与 `student` 间切换（头像为 `Ellipse`+`ImageBrush`，不在 UIA 树）；`Settings` 打开设置窗口（密钥设置只读页/关于 FinEdu） |
-| `SidebarToggle` | 侧栏与内容区颜色分界处的浅灰竖向把手，位于窗口自上而下约 1/3 高度 | 无障碍名称随状态为 `收起侧栏`/`展开侧栏`；收起后侧栏宽 76（展开 258），隐藏品牌文字、会话记录区与 DeepSeek API 状态区，仅保留 Logo 图标、`NewTaskButton`（44×44，仅 `＋`）、`Account`（44×44，仅头像）与 `Settings`（44×44，齿轮图标） |
+| `SidebarToggle` | 侧栏与内容区分界线上的浅灰竖向把手，`Grid.Column="1"` 左对齐、垂直居中，随列宽移动 | 无障碍名称随目标状态为 `收起侧栏`/`展开侧栏`；`SidebarProgress` 驱动 200 ms 可反向动画，关闭系统动画则直接切换。收起后侧栏宽 76（展开 258），仅保留 Logo、`NewTaskButton`（44×44，仅 `＋`）、`Account`（44×44，仅头像）与 `Settings`（44×44，齿轮图标） |
 | `ModelPill` / `PillModel` / `PillEffort` | 输入区右下的模型与思考胶囊；`ModelPill` 为无障碍名称（`模型与思考设置：…`）与悬停提示，`PillModel`/`PillEffort` 为显示文本 | 无密钥时显示 `选择模型`；加载失败时显示 `模型列表不可用`；模型无档位时 `PillEffort` 隐藏；`PillModel.MaxWidth=190` |
 | `ModelRow` / `ModelValue` / `EffortRow` / `EffortValue` | 浮层主菜单两行入口；`ModelRow` 打开模型子视图，`EffortRow` 打开思考子视图（不足两档时禁用） | 主视图 Esc 关闭浮层，子视图 Esc 返回主菜单；选模型后浮层关闭，滑块提交后保持打开 |
 | `ModelsBack` / `RefreshModels` / `ModelOption_<id>` / `ModelsNotice` | 模型子视图：返回、刷新目录、`模型：<Name>` 行（Help 区分 `已选中`/`选择模型`）、提示或错误文案 | 刷新后停留在模型子视图；选中后浮层关闭；`RefreshModels` 在加载中/未配置时禁用 |
@@ -276,6 +289,9 @@ Set-Location 'C:\Users\akanexxxx\Documents\Project\FinEdu-App-main'
 | 重命名窗口 | Window 标题 `重命名会话`；`Edit` `NameBox`（`AutomationProperties.Name=会话名称`）；`保存`/`取消`；`Error` 文本（空名时「名称不能为空。」） | `RenameWindow` 为独立 Window（`ShowInTaskbar=False`、`WindowStartupLocation=CenterOwner`）；预填当前标题，`NameBox` 最多 80 字符；保存后 `History` 条目文本与 `Entry.Title` 同步 |
 | 登录窗口 | `Window` 标题 `FinEdu 账户登录`；`Headline`/`Hint`、`AccountLabel`、`AccountBox`、`Password`、`Error`、`CancelButton`、`LoginButton` | 启动时为唯一顶层窗口，等 `LoginButton` 可用且显示「登录」后提交；成功后重新按进程 ID 获取新主窗。切换/重连时为主窗口的 owned 对话框。用 UIA `ValuePattern` 填账户名与口令；不展示 demo 凭据 |
 | 设置窗口 | `Window` 标题 `设置`；左侧 `SettingsNav` 列表项 `密钥设置`/`关于 FinEdu`；右侧 `SettingsPageTitle` 与 `SettingsPage`；密钥页只读 `State`/`AccountInfo`/`Error` 与按钮 `Reload`（重新读取状态）；关于页 `AboutVersion` | `ShowInTaskbar=False`、`CenterOwner`，属主窗口的 owned 窗口；无密钥输入框/移除按钮；用 UIA `InvokePattern` 切换导航与重新读取；不要用真实 key（由 `FINEDU_DEEPSEEK_KEY` 提供） |
+| `AnswerLabel` / `DeliveryFolder` / `DeliveryHint` / `DeliveryList` / `DeliveryError` | 练习生成结果区：正文小标题「文本」、交付区「打开文件夹」按钮、提示文案、交付卡片列表、交付错误文本 | `DeliveryPanel` 是 Border 无 AutomationPeer，UIA 用 `DeliveryFolder`/卡片是否可见判断；仅「练习生成」已完成且非 dropped 显示；`DeliveryFolder` 仅在目录存在时可用；`AnswerLabel` 仅练习生成完成时显示（其他单次模式不显示「文本」小标题） |
+| `DeliveryOpen_markdown` / `DeliveryOpen_docx` / `DeliveryOpen_png_<n>` | 交付卡片按钮（无障碍名称 `打开 Markdown 文档`/`打开 Word 文档`/`打开图片 第 N 页`）；卡片文本含格式名、文件名、大小 | Markdown 在 `DocumentWindow` 打开；docx/png 调系统默认程序；`n` 从 1 递增（最多 20）；目录/文件明细见 README「练习生成的文件交付」 |
+| 文档预览窗口 | Window 标题 `FinEdu 文档预览`；`TitleText`（`文档预览 · <文件名>`）、`MetaText`（`Markdown · <大小>`）、`DocumentOpenExternal`（用系统程序打开）、`DocumentClose`（关闭文档）、`DocumentContent`（MarkdownView，Name 为原始 Markdown） | 主窗口 owned 模态对话框（`ShowDialog`、`ShowInTaskbar=False`、`CenterOwner`），不出现在顶层窗口枚举，需从主窗口 UIA 后代查；仅 Markdown 交付使用；`OpenExternalClick` 失败弹「打开失败」 |
 
 ## 9. 当前快照与已知限制
 
@@ -288,14 +304,15 @@ Set-Location 'C:\Users\akanexxxx\Documents\Project\FinEdu-App-main'
   {"name":"FinEdu","version":"0.3.0","codename":"alpha","description":"AI 教育工作台"}
   ```
   构建产物 `desktop\bin\Release\net8.0-windows\app-meta.json` 与根副本保持一致（`dotnet build` 自动从根拷贝；改 bin 副本无效）。
-- 测试：`Ran 43 tests`，其中 metadata 5、framing 5、service 23、auth 10。
+- 测试：49 项，其中 metadata 5、framing 5、service 23、auth 10、workspace 6。
 - 模型/思考选择：模型目录来自 `GET /models`（换密钥或后端重连后需重新加载）；当前模型与思考档位只保存在 `MainWindow.xaml.cs` 的 `selectedModel`/`selectedEffort`，不持久化；显式「关闭」（`none`）在胶囊上显示，无档位时隐藏档位名。
 - 思考滑块：`desktop/EffortSlider.cs`（自绘 Grid，`PreferredWidth=280`/`PreferredHeight=82`，轨道 302×26、圆角 13，白色圆钮 28×28，青蓝紫渐变）；`EffortSlider.SetState(options, currentEffort, enabled)`，`EffortChosen` 只在提交时触发；`ModelMenu.EffortView` 的 `EffortSurfaceWidth=316`；无角色精灵/图片素材（自有 WPF 自绘，仅风格参考 Codex，不参考或移植其他开源项目，见 `THIRD_PARTY_NOTICES.md`）；`FinEdu-effort.png` 为 README 滑块预览（1160×790，mock 模型名 `DeepSeek Reasoner`，仅用于截图）。
 - 对话与右键管理：`知识答疑`（`mode.Code == "tutor"`）为多轮对话（`Entry.Messages` 气泡列表，`ChatMessage` 支持 `Role`/`State`/`Failed` 通知），其余三种模式仍为单次结果 `Answer`；`Entry.CustomTitle` 支持重命名（内存态）；`MainWindow.xaml` 的 `History` ListBox 带原生 `ContextMenu`（重命名…/复制内容/删除…/清空全部历史…），`RenameWindow` 为独立对话框；删除/清空会取消进行中任务；`FinEdu-chat.png`（多轮对话）与 `FinEdu-menu.png`（右键菜单）为对应预览，`FinEdu-preview.png` 为无密钥初始态（1160×790）。
+- 练习生成文件交付：`desktop/Delivery.cs` 在 `%LOCALAPPDATA%\FinEduApp\deliveries\<标题前 24 字符>_<任务 ID 前 8 位>\` 生成 `.md`/`.docx`/`-page-NN.png`；`DocumentWindow` 内建预览 Markdown；Word 公式为 `LatexText` 转出的 Unicode 线性文本；PNG 为 A4 794×1123 DIP 渲染为 1588×2246 px（192 DPI，最多 20 页）；仅 `quiz` 模式完成后生成，写入 `Entry.Delivery`（内存态），不随后端/会话持久化，不自动清理。
 
 **已知限制/未验证项（不要假设已覆盖）**
 1. **真实 DeepSeek 联机验收独立进行**：离线测试以 mock 验证模型发现、思考档位、输出上限和错误处理。真实验收可在应用中配置密钥，刷新目录，选模型和思考等级后，用不含个人信息的示例提交一次。不要把密钥交给验收工具或写入脚本。
-2. 无会话持久化：关闭应用后会话与任务历史全部清空（仅加密 Key 与本地元数据/模型目录缓存可持久）；无文件解析、无工具调用。多轮上下文只在「知识答疑」当前会话内有效。
+2. 无会话持久化：关闭应用后会话与任务列表清空；学生工作区单独持久化，不受清空历史影响。无文件解析、无工具调用。多轮对话历史只在「知识答疑」当前会话内有效。
 3. 单实例未强制：同时打开多个实例会争用同一 `key.dpapi` 与本地服务/密钥轮换；文档建议只开一个。
 4. 元数据 codename：运行时其他合法 1–12 位字母/数字/连字符显示中性胶囊；但 `tests/test_metadata.py` 要求 `codename ∈ {alpha, beta}`（若要把其他代号作为正式发布阶段，需同时更新测试与 README）。
 5. 元数据 version：运行时只做 trim/非空/≤32 字符；semver 由测试约束；程序集/manifest 版本需与 `app-meta.json` 手动保持一致。
@@ -321,6 +338,8 @@ Set-Location 'C:\Users\akanexxxx\Documents\Project\FinEdu-App-main'
 25. 账户系统为 demo 范围：内置 `teacher`、`student` 两个固定账户，密码与账户名相同（仅本地演示）；没有注册、角色、改密码或退出登录界面（后端有 `DELETE /auth/logout`，前端未接）；已登录时点左下角账户按钮可在两个账户间切换；令牌只存在于后端内存并绑定账户名，后端重启或登出即失效，需要重新登录。
 26. DeepSeek 密钥来自环境变量 `FINEDU_DEEPSEEK_KEY`，没有界面入口；变更环境变量必须重启应用。密文 `secret.dpapi` 依赖 Windows DPAPI + 登录账户口令派生熵：切换账户后若未设置环境变量，原密文（上一账户封装）解不开，需设置环境变量并重启/重新登录；换 Windows 用户或删除账户文件后也需要重新提供密钥；旧 `key.dpapi` 不再读取（未删除）。
 27. 输入式双账户登录、账户切换、错误口令/未知账户、空账户/空密码、环境变量密钥生效、切账户后恢复、对话与思考面板已由本地 UIA 脚本验证（`%TEMP%\fin_acct2_ui\scenario.ps1`，49 项断言通过），脚本未入库；建议 F 包把该场景补进 `tests/ui_smoke.ps1`。
+28. 文件交付范围：仅「练习生成」完成后生成 Markdown/Word/PNG；Word 不是 OMML 公式对象（数学为 Unicode 线性文本），表格列宽按文本长度估算；PNG 固定 A4、最多 20 页，超出部分静默省略，无页码/页眉页脚；生成/保存失败只在交付区显示错误（文本结果与复制仍在）；`.md`/`.docx`/`.png` 外部打开依赖系统默认程序关联，失败时用 `MessageBox` 提示；`deliveries\` 不随清空历史/退出清理，同名任务目录会覆盖同名文件。
+29. 交付文件与 UIA：`DeliveryPanel` 是 Border、无 AutomationPeer；`DocumentWindow` 为 owned 模态窗口（从主窗口 UIA 后代查找）；UIA 冒烟脚本 `%TEMP%\fin_delivery_ui\run2.ps1`（未入库，mock 端口 18801、截图在 `shots\`）验证了交付文件、Markdown 预览窗与模式切换恢复；PNG 渲染必须在 UI 线程，`PngDocumentRenderer.RenderPage` 的合成绘制矩形必须用 DIP 尺寸（曾用像素尺寸导致 2× 裁切，已修复）。
 
 ## 10. 给接手 AI 的开场模板（可直接粘贴）
 
