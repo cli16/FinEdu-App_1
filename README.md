@@ -43,7 +43,7 @@ dotnet build desktop\FinEduApp.csproj -c Release
 
 有多个档位时，在「模型与思考」浮层点击「思考」。点击轨道或按 `←`/`→`/`Home`/`End`，白色星芒圆钮会滑向目标档位；拖动时实时预览，松开后吸附到最近档位并提交。按 `Esc` 返回主菜单，再按一次关闭浮层。
 
-档位越高，青蓝紫渐变轨道上的波幅越大、流速越快。「关闭」档停止流动，关闭 Windows 动画效果后直接切档。滑块的白色圆钮与交互参考 [dsh-reasoning-effort](https://github.com/HanaAyane/dsh-reasoning-effort)（MIT），用 WPF 重写；许可与修改说明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+档位越高，青蓝紫渐变轨道上的波幅越大、流速越快。「关闭」档停止流动，关闭 Windows 动画效果后直接切档。滑块动画为项目自有的 WPF 自绘设计，仅在视觉与交互风格上参考 Codex 的思考等级滑块，没有参考或移植其他开源项目。
 
 ## 程序元数据
 
@@ -88,7 +88,7 @@ dotnet build desktop\FinEduApp.csproj -c Release
 - DeepSeek 密钥只在登录期间存在于后端内存，并以当前登录账户的口令派生熵加密保存到 `secret.dpapi`（见上节）。切换账户时若设置了 `FINEDU_DEEPSEEK_KEY`，会用新账户口令重新封装；若未设置，则原密文（由上一账户口令封装）解不开，界面提示「密钥不可用…」，设置环境变量后重启即可。密钥变更会取消本实例未完成的任务。建议同一 Windows 用户只打开一个实例。删除本地密文并不等于在平台撤销密钥。
 - DPAPI 绑定 Windows 用户，并不能防止同一用户权限下的恶意程序或内存检查。实际调用时后端必须在内存中解密密钥。不要把密钥粘贴到问题框或提交含学生个人信息的内容。
 - WPF 自动启动 Python 子进程，后端只监听 `127.0.0.1` 随机端口。独立的随机会话令牌通过进程标准输出交给父进程，不放入命令行。关闭窗口时先通过标准输入 EOF 通知退出，超时则强制结束子进程，避免遗留后台进程。禁用文档端点、访问日志、自动重定向和系统 HTTP 代理，不回传上游错误正文。
-- 思考滑块完全由 WPF 自绘（无外部图片或角色素材、不联网加载）；视觉来源与 MIT 许可声明见 `THIRD_PARTY_NOTICES.md`。
+- 思考滑块完全由 WPF 自绘（无外部图片或角色素材、不联网加载）；动画与交互为项目自有设计，仅在风格上参考 Codex 的思考等级滑块，不依赖第三方开源项目。
 - Markdown 与 LaTeX 均在本地离线解析与矢量渲染（基于 Markdig 与 WpfMath，许可见 `THIRD_PARTY_NOTICES.md`）；禁止自动拉取远端图片（仅显示占位文本），链接仅放行 `http://`/`https://` 交由系统默认浏览器打开。
 - 思考过程来自上游 `reasoning_content`，后端先替换明文密钥再截断到 12000 字符，仅随任务结果下发用于展示；不写入磁盘、不进入多轮 `history`，也不包含在复制文本中。
 - 后端先经 HTTPS 调用 `https://api.deepseek.com/models` 读取模型目录，再调用 `https://api.deepseek.com/chat/completions`。FinEdu 不设额外的单次输出 token 上限：如果目录提供模型的 `max_output_tokens`，直接用作 `max_tokens`；否则省略该参数，由服务端使用默认值。远端的输出和上下文限制仍然有效。达到上限时提示截断，不会自动续写。网络需能直连该域名。
