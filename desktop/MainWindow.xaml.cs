@@ -236,7 +236,7 @@ public partial class MainWindow : Window
                     status = null;
                     SetAccountState("未登录");
                     KeyState.Text = "尚未登录，点击左下角账户重新登录。";
-                    EmptyText.Text = "本地服务不可用，点击左下角账户重试";
+                    EmptyText.Text = "本地服务不可用，点击左下角「设置」重试";
                     return false;
                 }
             }
@@ -247,13 +247,14 @@ public partial class MainWindow : Window
         catch (Exception ex) when (!lifetime.IsCancellationRequested)
         {
             KeyState.Text = ex is ServiceError ? ex.Message : "本地服务启动失败，请检查依赖后重启。";
-            EmptyText.Text = "本地服务不可用，点击左下角账户重试";
+            EmptyText.Text = "本地服务不可用，点击左下角「设置」重试";
             return false;
         }
         catch (Exception) when (lifetime.IsCancellationRequested) { return false; }
         finally
         {
             Account.IsEnabled = true;
+            Settings.IsEnabled = true;
             RefreshInput();
         }
     }
@@ -266,9 +267,10 @@ public partial class MainWindow : Window
             if (lifetime.IsCancellationRequested || status == null) return;
             status = null;
             SetAccountState("未登录");
-            ClearModels("本地服务已断开，点击左下角账户重试或重启应用。");
+            ClearModels("本地服务已断开，点击「设置」重试或重启应用。");
             Account.IsEnabled = true;
-            KeyState.Text = "本地服务已断开，点击左下角账户重试或重启应用。";
+            Settings.IsEnabled = true;
+            KeyState.Text = "本地服务已断开，点击「设置」重试或重启应用。";
             foreach (var entry in entries.Where(x => x.Active).ToList())
                 ApplyUpdate(entry, new("", "failed", "", "本地服务已断开，请重启应用。"));
             RefreshInput();
@@ -311,6 +313,7 @@ public partial class MainWindow : Window
     {
         if (status == null) return Task.CompletedTask;
         Account.IsEnabled = true;
+        Settings.IsEnabled = true;
         if (service.Username is { } name) SetAccountState(name, $"已登录：{name}");
         else SetAccountState("未登录");
         KeyState.Text = status.LoadError ? "密钥不可用，请检查环境变量 FINEDU_DEEPSEEK_KEY 后重启。" :
@@ -342,7 +345,7 @@ public partial class MainWindow : Window
         selectedEffort = "none";
         if (status == null)
         {
-            SetModelState("本地服务已断开，点击左下角账户重试或重启应用。", false, false, false);
+            SetModelState("本地服务已断开，点击「设置」重试或重启应用。", false, false, false);
             return;
         }
         if (!status.Configured)
@@ -437,6 +440,75 @@ public partial class MainWindow : Window
         {
             KeyState.Text = ex is ServiceError ? ex.Message : "切换账户失败，请重试。";
         }
+    }
+
+    private async void OpenSettings(object sender, RoutedEventArgs e)
+    {
+        if (status == null || service.AuthLost)
+        {
+            if (!await ReconnectAsync() || status == null) return;
+            await ShowStatusAsync();
+            return;
+        }
+        var dialog = new SettingsWindow(service, status, lifetime.Token) { Owner = this };
+        if (dialog.ShowDialog() == true && dialog.Changed) { status = dialog.Current; await ShowStatusAsync(); }
+    }
+
+    private const double SidebarExpandedWidth = 258;
+    private const double SidebarCollapsedWidth = 76;
+    private bool sidebarCollapsed;
+
+    protected override void OnRenderSizeChanged(SizeChangedInfo sizeInfo)
+    {
+        base.OnRenderSizeChanged(sizeInfo);
+        PositionSidebarToggle();
+    }
+
+    private void PositionSidebarToggle()
+    {
+        double width = sidebarCollapsed ? SidebarCollapsedWidth : SidebarExpandedWidth;
+        double height = SidebarToggle.ActualHeight > 0 ? SidebarToggle.ActualHeight : SidebarToggle.Height;
+        // Center the handle at roughly one third of the window height.
+        double top = Math.Max(0, ActualHeight / 3 - height / 2);
+        SidebarToggle.Margin = new Thickness(width, top, 0, 0);
+    }
+
+    private void ToggleSidebar(object sender, RoutedEventArgs e)
+    {
+        sidebarCollapsed = !sidebarCollapsed;
+        double width = sidebarCollapsed ? SidebarCollapsedWidth : SidebarExpandedWidth;
+        SidebarColumn.Width = new GridLength(width);
+        PositionSidebarToggle();
+
+        BrandDetails.Visibility = sidebarCollapsed ? Visibility.Collapsed : Visibility.Visible;
+        BrandRow.HorizontalAlignment = sidebarCollapsed ? HorizontalAlignment.Center : HorizontalAlignment.Left;
+        HeaderStack.Margin = sidebarCollapsed ? new Thickness(16, 26, 16, 0) : new Thickness(20, 26, 20, 0);
+        HistoryHeader.Visibility = sidebarCollapsed ? Visibility.Collapsed : Visibility.Visible;
+        HistoryArea.Visibility = sidebarCollapsed ? Visibility.Collapsed : Visibility.Visible;
+        NewTaskButton.Content = sidebarCollapsed ? "＋" : "＋   新建任务";
+        NewTaskButton.FontSize = sidebarCollapsed ? 20 : 14;
+        NewTaskButton.Margin = sidebarCollapsed ? new Thickness(0, 18, 0, 0) : new Thickness(0, 28, 0, 26);
+        NewTaskButton.Padding = sidebarCollapsed ? new Thickness(0) : new Thickness(0, 11, 0, 11);
+        NewTaskButton.Height = sidebarCollapsed ? 44 : double.NaN;
+
+        SidebarFooter.Margin = sidebarCollapsed ? new Thickness(16, 20, 16, 16) : new Thickness(20, 20, 20, 24);
+        FooterDivider.Visibility = sidebarCollapsed ? Visibility.Collapsed : Visibility.Visible;
+        ApiTitle.Visibility = sidebarCollapsed ? Visibility.Collapsed : Visibility.Visible;
+        KeyState.Visibility = sidebarCollapsed ? Visibility.Collapsed : Visibility.Visible;
+        Account.Width = sidebarCollapsed ? 44 : double.NaN;
+        Account.Height = sidebarCollapsed ? 44 : double.NaN;
+        Account.Padding = sidebarCollapsed ? new Thickness(0) : new Thickness(10, 7, 10, 7);
+        Account.HorizontalContentAlignment = sidebarCollapsed ? HorizontalAlignment.Center : HorizontalAlignment.Left;
+        AccountName.Visibility = sidebarCollapsed ? Visibility.Collapsed : Visibility.Visible;
+        Settings.Width = sidebarCollapsed ? 44 : double.NaN;
+        Settings.Height = sidebarCollapsed ? 44 : double.NaN;
+        Settings.Padding = sidebarCollapsed ? new Thickness(0) : new Thickness(15, 8, 15, 8);
+        SettingsGlyph.Visibility = sidebarCollapsed ? Visibility.Visible : Visibility.Collapsed;
+        SettingsText.Visibility = sidebarCollapsed ? Visibility.Collapsed : Visibility.Visible;
+
+        SidebarGlyphFlip.ScaleX = sidebarCollapsed ? -1 : 1;
+        SidebarToggle.ToolTip = sidebarCollapsed ? "展开侧栏" : "收起侧栏";
+        AutomationProperties.SetName(SidebarToggle, sidebarCollapsed ? "展开侧栏" : "收起侧栏");
     }
 
     private void ModeChanged(object sender, RoutedEventArgs e)

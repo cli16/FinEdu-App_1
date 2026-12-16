@@ -1,0 +1,24 @@
+<UserControl x:Class="FinEduApp.KeySettings" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:local="clr-namespace:FinEduApp" FontFamily="Microsoft YaHei UI" FontSize="14"
+             Foreground="{StaticResource Ink}">
+    <StackPanel MaxWidth="480" HorizontalAlignment="Left" VerticalAlignment="Top">
+        <TextBlock Text="DeepSeek 密钥" FontSize="19" FontWeight="Bold"/>
+        <TextBlock x:Name="State" Margin="0,8,0,14" Foreground="{StaticResource Teal}" TextWrapping="Wrap"/>
+        <TextBlock x:Name="AccountInfo" Margin="0,0,0,16" Foreground="{StaticResource Muted}" FontSize="13" TextWrapping="Wrap"/>
+        <Border Background="#F3F6F6" BorderBrush="{StaticResource Line}" BorderThickness="1" CornerRadius="10" Padding="14,12">
+            <StackPanel>
+                <TextBlock Text="密钥不通过界面输入" FontWeight="SemiBold" FontSize="13"/>
+                <TextBlock Margin="0,6,0,0" FontSize="13" Foreground="{StaticResource Muted}" TextWrapping="Wrap"
+                           Text="密钥在登录时从环境变量 FINEDU_DEEPSEEK_KEY 读取，并以当前 Windows 账户的 DPAPI 与登录口令派生的熵加密保存在本机；没有正确的账户口令无法解开。更换密钥：设置新的环境变量后重启应用并重新登录。"/>
+                <TextBlock Margin="0,8,0,0" FontSize="13" Foreground="{StaticResource Muted}" TextWrapping="Wrap"
+                           Text="密文位于 %LOCALAPPDATA%\FinEduApp\secret.dpapi；如需移除已保存的密钥，删除该文件后重启并重新登录即可。"/>
+            </StackPanel>
+        </Border>
+        <TextBlock x:Name="Error" Foreground="#AB391F" Margin="0,10,0,0" TextWrapping="Wrap"/>
+        <DockPanel Margin="0,14,0,0">
+            <Button x:Name="Reload" Style="{StaticResource Primary}" Click="ReloadState" Content="重新读取状态"
+                    HorizontalAlignment="Right" AutomationProperties.Name="重新读取状态"/>
+        </DockPanel>
+    </StackPanel>
+</UserControl>
