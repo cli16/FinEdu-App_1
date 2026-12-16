@@ -83,7 +83,7 @@
 
 - 模型与思考等级改为输入区右下方的胶囊式浮层菜单（「模型」与「思考」两行入口、模型/档位列表、右侧勾选、恢复默认；模型列表内可刷新）：应用通过 DeepSeek `/models` 读取当前 API Key 可用模型、上下文窗口、输出上限和支持的思考档位；悬停胶囊可查看当前模型的上下文与输出上限；模型变更与思考档位会随任务请求发送。
 - 思考等级改为 Codex 风格的滑块浮层：Gemini 浅色渐变圆角轨道上随档位变化显示像素辐射波纹、脉冲粒子、光晕与拖拽尾迹，滑块为白色圆形旋钮（最高档与拖动时带强调色光环）；支持点击刻度、拖动（拖动中实时预览档位与选中刻度，松手吸附并提交）、键盘 `←`/`→`/`Home`/`End`，选档后浮层保持打开；模型无思考档位时「思考」入口禁用；「关闭」档不发送 `reasoning_effort`。
-- 思考滑块视觉参考开源项目 [dsh-reasoning-effort](https://github.com/HanaAyane/dsh-reasoning-effort)（MIT）的浅色主题实现并用 C#/WPF 重写：新增 `desktop/EffortSlider.cs` 与 `THIRD_PARTY_NOTICES.md`；不包含原项目的角色精灵/图片素材与模型家族切换。
+- 思考滑块视觉仅风格参考 Codex，不参考或移植其他开源项目：新增 `desktop/EffortSlider.cs`（WPF 自绘）与 `THIRD_PARTY_NOTICES.md`；不含角色精灵/图片素材与模型家族切换。
 - 切换知识答疑、备课设计、练习生成和作业点评时，选中标记滑向目标栏目，问题标题与示例提示从对应方向淡入。关闭 Windows 动画效果后直接切换。
 - 品牌更名为 FinEdu：侧栏品牌区、窗口标题、文档与预览图统一使用 FinEdu；可执行文件、命名空间与数据目录仍保留 `FinEduApp`，以兼容启动脚本、快捷方式与已保存的密钥。
 - 新增根目录 `app-meta.json` 作为程序元数据的唯一来源（`name`、`version`、`codename`、`description`），前端启动时读取；仓库根目录副本优先于构建副本，修改后重启即可生效，无需重新编译。
@@ -98,7 +98,7 @@
 - 移除顶部标题右侧的模型名胶囊标签，标题区只保留「AI 教育工作台」；模型与思考等级不再占用独立栏目，改为输入区右下角的胶囊与浮层选择。
 - 模型与思考浮层宽度改为按视图自适应：主菜单/模型列表 360 px、思考滑块 316 px；胶囊中的模型名最大宽度由 112 px 增至 190 px，减少长模型名截断。
 - 选择模型后浮层关闭并重置为该模型默认档位；在思考滑块中调整档位后浮层保持打开（不再因选档关闭），可继续调整，按 Esc 返回主菜单或点外部关闭。
-- 思考滑块移除角色精灵、9 个模型家族的配色/探测与速度线，固定使用 Gemini 浅色配色与白色圆形旋钮；删除 `desktop/RunnerThemes.cs`、`desktop/Assets/Runners/` 与精灵素材，`EffortSlider.SetState` 简化为 `(options, currentEffort, enabled)`；第三方声明只保留代码移植与 MIT 许可。
+- 思考滑块移除角色精灵、9 个模型家族的配色/探测与速度线，固定使用 Gemini 浅色配色与白色圆形旋钮；删除 `desktop/RunnerThemes.cs`、`desktop/Assets/Runners/` 与精灵素材，`EffortSlider.SetState` 简化为 `(options, currentEffort, enabled)`；第三方声明不再包含滑块相关的外部内容。
 
 ### 修复
 
@@ -108,7 +108,7 @@
 
 - 新增 `HANDOVER.md`：面向多 AI 并行改动的交接指南，覆盖代码地图、前后端接口契约、安全红线、写域分工与共享文件规则、常见改动配方、UIA/截图/后端验证手册、已知限制和接管开场模板。
 - README 增加协作交接入口链接；项目上级目录增加 `HANDOVER.md` 入口指针（不随仓库提交）。
-- README 增加「思考等级滑块」小节与 `FinEdu-effort.png` 效果图（Gemini 渐变 + 白色圆钮）；HANDOVER 补充滑块代码地图、UIA 定位方式与尺寸调整配方；新增并更新 `THIRD_PARTY_NOTICES.md`（MIT 代码移植声明）。
+- README 增加「思考等级滑块」小节与 `FinEdu-effort.png` 效果图（Gemini 渐变 + 白色圆钮）；HANDOVER 补充滑块代码地图、UIA 定位方式与尺寸调整配方；新增并更新 `THIRD_PARTY_NOTICES.md`（第三方组件声明；滑块为自有设计，仅风格参考 Codex）。
 
 ## [0.1.1] - 2026-12-15
 

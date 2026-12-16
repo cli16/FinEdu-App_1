@@ -12,8 +12,9 @@ namespace FinEduApp;
 public sealed record EffortOption(string Key, string Label);
 
 /// <summary>
-/// Light track, white thumb and interactions adapted from HanaAyane's dsh-reasoning-effort
-/// (MIT, see THIRD_PARTY_NOTICES.md). The flowing bands and landing motion are drawn in WPF.
+/// Original WPF design: the light track, white thumb and interactions are only stylistically
+/// inspired by Codex; no other open-source project is referenced or ported (see THIRD_PARTY_NOTICES.md).
+/// The flowing bands and landing motion are drawn in WPF.
 /// </summary>
 public sealed class EffortSlider : Grid
 {

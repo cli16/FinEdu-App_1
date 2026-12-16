@@ -85,7 +85,7 @@ public partial class SettingsWindow : Window
             "对话与任务记录只保存在内存中，关闭应用后即清空。"
         ]));
         panel.Children.Add(AboutCard(ink, muted, line, "第三方许可", [
-            "Markdown 与 LaTeX 渲染使用 Markdig、WpfMath 等开源组件，许可与移植范围见仓库 THIRD_PARTY_NOTICES.md。",
+            "Markdown 与 LaTeX 渲染使用 Markdig、WpfMath 等开源组件，许可与来源说明见仓库 THIRD_PARTY_NOTICES.md。",
             "思考档位滑块为项目自有 WPF 自绘设计，仅风格参考 Codex，不参考或移植其他开源项目。"
         ]));
         return panel;

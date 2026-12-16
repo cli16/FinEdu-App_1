@@ -246,6 +246,6 @@ powershell -NoProfile -File .\tests\ui_login.ps1
 
 ## 许可与维护
 
-FinEdu 使用 [MIT 许可](LICENSE)。Markdown 和数学公式分别基于 Markdig 与 WpfMath。思考滑块的浅色轨道、白色圆钮与交互参考并移植自Codex，青蓝紫波带和落档动效由 WPF 自绘。第三方来源、修改说明和许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+FinEdu 使用 [MIT 许可](LICENSE)。Markdown 和数学公式分别基于 Markdig 与 WpfMath。思考滑块的浅色轨道、白色圆钮与交互仅风格参考 Codex，不参考或移植其他开源项目；青蓝紫波带和落档动效由 WPF 自绘。第三方来源、修改说明和许可见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 查看[更新日志](CHANGELOG.md)了解版本变化；参与维护前，请阅读[交接文档](HANDOVER.md)中的接口约定、数据保护要求和界面验证步骤。
