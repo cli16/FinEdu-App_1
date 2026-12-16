@@ -43,7 +43,7 @@ class Generation:
 
 def check_response(response: httpx.Response):
     if not response.is_success:
-        message = {401: '密钥无效，请重新配置。', 402: 'DeepSeek 账户余额不足。',
+        message = {401: '密钥无效，请检查环境变量后重启。', 402: 'DeepSeek 账户余额不足。',
                    400: '请检查所选模型、思考等级和输出上限。', 422: '模型不支持当前参数，请调整后重试。',
                    429: 'DeepSeek 请求频繁，请稍后再试。'}.get(response.status_code)
         raise AgentError(message or 'DeepSeek 暂时无法处理该请求，请稍后重试。')
@@ -78,7 +78,7 @@ async def list_models(client: httpx.AsyncClient, key: bytes) -> dict[str, Model]
         levels = effort.get('supported_levels') if isinstance(effort, dict) else []
         if not isinstance(levels, list):
             levels = []
-        supported = tuple(dict.fromkeys(x for x in levels if valid_id(x) and x != 'none'))
+        supported = tuple(dict.fromkeys(x for x in levels if valid_id(x)))
         limit = item.get('max_output_tokens')
         if type(limit) is not int or not 0 < limit <= 2_147_483_647:
             limit = None

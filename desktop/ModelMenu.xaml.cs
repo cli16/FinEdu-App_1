@@ -49,9 +49,7 @@ public partial class ModelMenu : UserControl
 
     private void Render()
     {
-        var effectiveEffort = selected == null || selected.Levels.Length == 0 ? "none"
-            : effort == "none" || selected.Levels.Contains(effort) ? effort
-            : DefaultEffort(selected);
+        var effectiveEffort = selected?.ResolveEffort(effort) ?? "none";
         var muted = (Brush)FindResource("Muted");
         var teal = (Brush)FindResource("Teal");
         var ink = (Brush)FindResource("Ink");
@@ -81,7 +79,7 @@ public partial class ModelMenu : UserControl
 
         ModelValue.Text = selected?.Name ?? (busy ? "读取中…" : "未选择");
         EffortValue.Text = selected == null ? "—" : selected.Levels.Length == 0 ? "无档位" : EffortText(effectiveEffort);
-        EffortRow.IsEnabled = selected != null && selected.Levels.Length > 0;
+        EffortRow.IsEnabled = selected != null && selected.Levels.Length > 1;
         ResetRow.IsEnabled = selected != null && models.Length > 0;
         AutomationProperties.SetName(ModelRow, $"选择模型，当前：{ModelValue.Text}");
         AutomationProperties.SetName(EffortRow, $"选择思考等级，当前：{EffortValue.Text}");
@@ -144,7 +142,6 @@ public partial class ModelMenu : UserControl
     {
         var options = new List<EffortOption>();
         if (model == null || model.Levels.Length == 0) return options;
-        options.Add(new EffortOption("none", EffortText("none")));
         foreach (var level in model.Levels) options.Add(new EffortOption(level, EffortText(level)));
         return options;
     }
@@ -306,9 +303,6 @@ public partial class ModelMenu : UserControl
     }
 
     private void Close() => Menu.IsOpen = false;
-
-    private static string DefaultEffort(ModelInfo model) =>
-        model.DefaultLevel is { Length: > 0 } level && model.Levels.Contains(level) ? level : "none";
 
     private static string EffortText(string? value) => value switch
     {

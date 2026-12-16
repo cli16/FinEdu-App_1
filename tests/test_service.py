@@ -1,18 +1,23 @@
 import asyncio
 import json
+import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from time import monotonic
+from unittest import mock
 from uuid import uuid4
 
 import httpx
 
+from backend.accounts import AccountStore
 from backend.agent import REASONING_CLIPPED, REASONING_LIMIT, Generation, Scheduler
-from backend.api import create_app
+from backend.api import SECRET_ENV, create_app
 from backend.vault import Vault, dpapi
 
 KEY = b'fake-unit-test-key'
+PASSWORD = 'demo-admin-pass'
 SESSION = {'X-FinEdu-Session': 'test-session'}
 PROMPT = {'mode': 'quiz', 'prompt': '生成一道小学算术题', 'model': 'test-text-model', 'effort': 'none'}
 SYSTEM_SUFFIX = '优先用清晰的中文 Markdown（小标题、列表、表格、代码块）作答，数学公式使用 LaTeX（行内用 $...$，独立公式用 $$...$$）。对不确定的信息明确说明。'
@@ -27,31 +32,52 @@ GENERIC_422 = '请检查任务类型、输入长度、对话历史及所选模�
 class MemoryVault:
     saved = None
 
-    def load(self):
+    def load(self, entropy):
         return self.saved
 
-    def replace(self, key, remember):
-        self.saved = key if remember else None
+    def replace(self, key, entropy):
+        self.saved = key
+
+
+async def sign_in(client, key=KEY):
+    """Bind the admin account and its DeepSeek key on a bare client, then attach the token."""
+    envelope = dpapi(PASSWORD.encode('utf-16-le'), decrypt=False)
+    with mock.patch.dict(os.environ):
+        if key is None:
+            os.environ.pop(SECRET_ENV, None)
+        else:
+            os.environ[SECRET_ENV] = key.decode()
+        r = await client.post('/auth/setup', content=envelope)
+        if r.status_code == 409:
+            r = await client.post('/auth/login', content=envelope)
+    if r.status_code not in (200, 201):
+        raise AssertionError(f'sign-in failed: {r.status_code} {r.text}')
+    client.headers['X-FinEdu-Auth'] = r.json()['token']
 
 
 class ServiceTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        self.folder = tempfile.TemporaryDirectory()
+        self.addCleanup(self.folder.cleanup)
+        self.account_path = Path(self.folder.name) / 'account.json'
         self.vault = MemoryVault()
+        self.key = KEY
         self.requests = []
         self.release = asyncio.Event()
         self.code = 200
         self.catalog_code = 200
+        self.effort = {'supported_levels': ['low', 'high', 'max'], 'default_level': 'high'}
         self.reasoning = None
 
         async def provider(request):
             if request.url.path == '/models':
                 self.assertEqual(str(request.url), 'https://api.deepseek.com/models')
-                self.assertEqual(request.headers['Authorization'], 'Bearer ' + KEY.decode())
+                self.assertEqual(request.headers['Authorization'], 'Bearer ' + self.key.decode())
                 return httpx.Response(self.catalog_code, json={'object': 'list', 'data': [
                     {'id': 'test-reasoning-model', 'name': 'Test Reasoning', 'context_window': 1048576,
                      'max_output_tokens': 393216, 'input_modalities': ['text'],
                      'output_modalities': ['text'],
-                     'effort': {'supported_levels': ['low', 'high', 'max'], 'default_level': 'high'}},
+                     'effort': self.effort},
                     {'id': 'test-text-model', 'name': 'Test Text'},
                     {'id': 'not-text', 'output_modalities': ['audio']},
                 ]})
@@ -62,16 +88,19 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
                 message['reasoning_content'] = self.reasoning
             return httpx.Response(self.code, json={'choices': [{'message': message}]})
 
-        api = create_app('test-session', self.vault, httpx.MockTransport(provider))
+        api = create_app('test-session', self.vault, httpx.MockTransport(provider),
+                         AccountStore(self.account_path))
         await self.enterAsyncContext(api.router.lifespan_context(api))
         self.client = await self.enterAsyncContext(httpx.AsyncClient(
             base_url='http://test', transport=httpx.ASGITransport(app=api), headers=SESSION))
 
-    async def configure(self):
-        r = await self.client.put('/credential?remember=true', content=dpapi(KEY, decrypt=False))
-        self.assertEqual(r.status_code, 200)
-        self.assertNotIn(KEY, r.content)
-        self.assertTrue(r.json()['remembered'])
+    async def sign_in(self, key=KEY):
+        if key is not None:
+            self.key = key
+        await sign_in(self.client, key)
+
+    async def configure(self, key=KEY):
+        await self.sign_in(key)
         self.assertEqual((await self.client.get('/models')).status_code, 200)
 
     async def submit(self):
@@ -91,12 +120,12 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.get('/status', headers={'X-FinEdu-Session': ''})).status_code, 403)
         self.assertEqual((await self.client.get('/status', headers={'Origin': 'http://test'})).status_code, 403)
         self.assertEqual((await self.client.get('/models', headers={'Origin': 'http://test'})).status_code, 403)
+        self.assertEqual((await self.client.get('/models')).status_code, 401)
+        await self.sign_in(None)
         self.assertEqual((await self.client.get('/models')).status_code, 409)
         self.assertEqual((await self.client.post('/jobs', json=PROMPT)).status_code, 409)
-        for body in [KEY, dpapi(KEY + b'\n', decrypt=False), KEY * 500]:
-            r = await self.client.put('/credential', content=body)
-            self.assertIn(r.status_code, [400, 413])
-            self.assertNotIn(KEY, r.content)
+        # The key dialog is gone: no HTTP route configures the DeepSeek key any more.
+        self.assertEqual((await self.client.put('/credential', content=KEY)).status_code, 404)
         r = await self.client.post('/jobs', json={'mode': KEY.decode(), 'prompt': '  '})
         self.assertEqual(r.status_code, 422)
         self.assertEqual(r.json()['detail'], GENERIC_422)
@@ -119,8 +148,13 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(req.content)['thinking'], {'type': 'disabled'})
         self.assertEqual(json.loads(req.content)['messages'][-1]['content'], PROMPT['prompt'])
         self.assertNotIn(KEY, (await self.client.get('/status')).content)
-        self.assertEqual((await self.client.delete('/credential')).json()['configured'], False)
-        self.assertIsNone(self.vault.saved)
+        # Signing out drops the key from memory; the next login without the environment variable
+        # unseals the stored blob with entropy derived from the account password.
+        self.assertEqual((await self.client.delete('/auth/logout')).json(), {'authenticated': False})
+        self.assertEqual((await self.client.get('/status')).status_code, 401)
+        await self.sign_in(None)
+        self.assertEqual((await self.client.get('/status')).json(),
+                         {'configured': True, 'loadError': False, 'stored': True})
 
     async def test_model_catalog_and_generation_options(self):
         await self.configure()
@@ -144,6 +178,37 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((body['model'], body['reasoning_effort'], body['max_tokens']),
                          (first['id'], 'max', 393216))
         self.assertEqual(body['thinking'], {'type': 'enabled'})
+
+    async def test_effort_levels_follow_provider_on_refresh(self):
+        await self.configure()
+        self.release.set()
+        request = {**PROMPT, 'model': 'test-reasoning-model'}
+        for missing in ('none', 'medium'):
+            r = await self.client.post('/jobs', json={**request, 'effort': missing})
+            self.assertEqual(r.status_code, 422)
+        self.assertEqual(self.requests, [])
+
+        self.effort = {'supported_levels': ['custom', 'none', 'custom', 'low'], 'default_level': 'none'}
+        model = (await self.client.get('/models')).json()['models'][0]
+        self.assertEqual(model['levels'], ['custom', 'none', 'low'])
+        self.assertEqual(model['defaultLevel'], 'none')
+        for level in ('custom', 'none'):
+            r = await self.client.post('/jobs', json={**request, 'effort': level})
+            self.assertEqual(r.status_code, 202)
+            result = await self.wait_completed('/jobs/' + r.json()['id'])
+            self.assertEqual(result['state'], 'completed')
+            body = json.loads(self.requests[-1].content)
+            if level == 'none':
+                self.assertEqual(body['thinking'], {'type': 'disabled'})
+                self.assertNotIn('reasoning_effort', body)
+            else:
+                self.assertEqual(body['reasoning_effort'], level)
+
+        self.effort = {'supported_levels': ['only'], 'default_level': 'obsolete'}
+        model = (await self.client.get('/models')).json()['models'][0]
+        self.assertEqual(model['levels'], ['only'])
+        self.assertIsNone(model['defaultLevel'])
+        self.assertEqual((await self.client.post('/jobs', json=request)).status_code, 422)
 
     async def test_tutor_history_messages(self):
         await self.configure()
@@ -276,9 +341,9 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
         await self.configure()
         self.catalog_code = 401
         r = await self.client.get('/models')
-        self.assertEqual((r.status_code, r.json()['detail']), (502, '密钥无效，请重新配置。'))
+        self.assertEqual((r.status_code, r.json()['detail']), (502, '密钥无效，请检查环境变量后重启。'))
         self.assertNotIn(KEY, r.content)
-        self.assertEqual((await self.client.put('/credential', content=dpapi(b'new-testing-key', decrypt=False))).status_code, 200)
+        await self.sign_in(b'new-testing-key')
         self.assertEqual((await self.client.post('/jobs', json=PROMPT)).status_code, 409)
         self.assertEqual(self.requests, [])
 
@@ -292,9 +357,8 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.client.delete(path)).json()['state'], 'cancelled')
         self.assertEqual(len(self.requests), 4)
         paths.append(await self.submit())
-        r = await self.client.put('/credential', content=dpapi(b'new-testing-key', decrypt=False))
-        self.assertFalse(r.json()['remembered'])
-        self.assertIsNone(self.vault.saved)
+        await self.sign_in(b'new-testing-key')
+        self.assertEqual(self.vault.saved, b'new-testing-key')
         for path in paths:
             self.assertEqual((await self.client.get(path)).json()['state'], 'cancelled')
 
@@ -351,7 +415,7 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
     async def test_framing_and_size_guards(self):
         r = await self.client.get('/status', headers={'Origin': 'http://test'})
         self.assertEqual((r.status_code, r.headers.get('Cache-Control')), (403, 'no-store'))
-        r = await self.client.put('/credential', headers={'Transfer-Encoding': 'chunked'}, content=b'{}')
+        r = await self.client.put('/auth/state', headers={'Transfer-Encoding': 'chunked'}, content=b'{}')
         self.assertEqual((r.status_code, r.headers.get('Cache-Control')), (413, 'no-store'))
         # Transfer-Encoding overrides Content-Length at the HTTP layer; a small declared length
         # must not let a chunked body reach the handlers.
@@ -361,61 +425,83 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
         r = await self.client.post('/jobs', content=b'x' * 200_001)
         self.assertEqual(r.status_code, 413)
 
-    async def test_rotation_storage_failure_keeps_key(self):
+    async def test_storage_failure_does_not_cost_the_session_its_key(self):
         await self.configure()
         self.release.set()
         path = await self.submit()
         self.assertEqual((await self.client.get(path)).json()['state'], 'completed')
 
-        def broken_replace(key, remember):
+        def broken_replace(key, entropy):
             raise OSError('disk full')
 
         self.vault.replace = broken_replace
-        r = await self.client.put('/credential', content=dpapi(b'new-testing-key', decrypt=False))
-        self.assertEqual(r.status_code, 503)
-        self.assertNotIn(KEY, r.content)
-        self.assertEqual(self.vault.saved, KEY)
-        self.assertEqual((await self.client.get('/status')).json()['configured'], True)
+        await self.sign_in(b'new-testing-key')
+        # The session keeps working, but the UI must not claim the key was sealed.
+        self.assertEqual((await self.client.get('/status')).json(),
+                         {'configured': True, 'loadError': False, 'stored': False})
+        self.assertEqual((await self.client.get('/models')).status_code, 200)
         second = await self.submit()
         self.assertEqual((await self.client.get(second)).json()['state'], 'completed')
-        self.assertEqual(self.requests[-1].headers['Authorization'], 'Bearer ' + KEY.decode())
+        self.assertEqual(self.requests[-1].headers['Authorization'], 'Bearer new-testing-key')
 
-    async def test_unreadable_vault_reports_load_error(self):
+    async def test_environment_key_is_sealed_per_account(self):
+        await self.sign_in(KEY)
+        self.assertEqual(self.vault.saved, KEY)
+        # Without the variable the stored blob is unsealed again by the account password.
+        await self.sign_in(None)
+        self.assertEqual((await self.client.get('/status')).json(),
+                         {'configured': True, 'loadError': False, 'stored': True})
+        # An unusable environment value is refused instead of being stored.
+        with mock.patch.dict(os.environ, {SECRET_ENV: 'short'}):
+            r = await self.client.post('/auth/login',
+                                       content=dpapi(PASSWORD.encode('utf-16-le'), decrypt=False))
+        self.assertEqual(r.status_code, 200)
+        self.client.headers['X-FinEdu-Auth'] = r.json()['token']
+        self.assertEqual((await self.client.get('/status')).json(),
+                         {'configured': False, 'loadError': True, 'stored': False})
+        self.assertEqual(self.vault.saved, KEY)
+
+    async def test_unsealable_secret_reports_load_error(self):
         class BrokenVault:
-            def load(self):
+            def load(self, entropy):
                 raise ValueError('vault too large')
 
-            def replace(self, key, remember):
+            def replace(self, key, entropy):
                 raise AssertionError('replace must not run')
 
-        api = create_app('test-session', BrokenVault(), httpx.MockTransport(None))
+        api = create_app('test-session', BrokenVault(), httpx.MockTransport(None),
+                         AccountStore(Path(self.folder.name) / 'other.json'))
         async with api.router.lifespan_context(api):
             async with httpx.AsyncClient(base_url='http://test', transport=httpx.ASGITransport(app=api),
                                          headers=SESSION) as client:
+                await sign_in(client, None)
                 status = (await client.get('/status')).json()
-                self.assertEqual((status['configured'], status['remembered'], status['loadError']),
-                                 (False, False, True))
+                self.assertEqual(status, {'configured': False, 'loadError': True, 'stored': False})
 
 
 @unittest.skipUnless(sys.platform == 'win32', 'Windows DPAPI only')
 class VaultTests(unittest.TestCase):
-    def test_encrypted_round_trip_and_forget(self):
+    def test_secret_needs_the_account_entropy(self):
         path = Path(__file__).parent / (uuid4().hex + '.dpapi')
         self.addCleanup(path.unlink, missing_ok=True)
+        entropy = b'account-derived-entropy'
         store = Vault(path)
-        store.replace(KEY, True)
+        store.replace(KEY, entropy)
         self.assertNotIn(KEY, path.read_bytes())
-        self.assertEqual(Vault(path).load(), KEY)
-        store.replace(None, False)
+        self.assertEqual(Vault(path).load(entropy), KEY)
+        # Without the password-derived entropy the blob stays sealed, even for the same user.
+        with self.assertRaises(OSError):
+            Vault(path).load(b'other-entropy')
+        store.replace(None, entropy)
         self.assertFalse(path.exists())
-        self.assertIsNone(Vault(path).load())
+        self.assertIsNone(Vault(path).load(entropy))
 
     def test_unreadable_files_raise(self):
         path = Path(__file__).parent / (uuid4().hex + '.dpapi')
         self.addCleanup(path.unlink, missing_ok=True)
         path.write_bytes(b'x' * 20_000)
         with self.assertRaises(ValueError):
-            Vault(path).load()
+            Vault(path).load(b'entropy')
         path.write_bytes(b'not-a-dpapi-blob')
         with self.assertRaises(OSError):
-            Vault(path).load()
+            Vault(path).load(b'entropy')

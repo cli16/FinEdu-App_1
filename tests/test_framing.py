@@ -5,28 +5,48 @@ verified here through h11.
 """
 import json
 import socket
+import tempfile
 import threading
 import time
 import unittest
+from pathlib import Path
 
 import httpx
 import uvicorn
 
+from backend.accounts import AccountStore
 from backend.api import create_app
+from backend.vault import dpapi
+
+PASSWORD = 'demo-admin-pass'
+ENVELOPE = dpapi(PASSWORD.encode('utf-16-le'), decrypt=False)
+
+
+def raw_request(port, method, path, headers, body=b''):
+    head = f'{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n'
+    head += ''.join(f'{key}: {value}\r\n' for key, value in headers.items()) + '\r\n'
+    with socket.create_connection(('127.0.0.1', port), timeout=5) as sock:
+        sock.sendall(head.encode() + body)
+        chunks = []
+        while data := sock.recv(65536):
+            chunks.append(data)
+    return b''.join(chunks)
 
 
 class EmptyVault:
-    def load(self):
+    def load(self, entropy):
         return None
 
-    def replace(self, key, remember):
+    def replace(self, key, entropy):
         pass
 
 
 class FramingTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        app = create_app('test-session', EmptyVault())
+        cls.folder = tempfile.TemporaryDirectory()
+        app = create_app('test-session', EmptyVault(),
+                         accounts=AccountStore(Path(cls.folder.name) / 'account.json'))
         config = uvicorn.Config(app, host='127.0.0.1', port=0, log_level='critical',
                                 access_log=False, ws='none', proxy_headers=False)
         cls.server = uvicorn.Server(config)
@@ -38,21 +58,22 @@ class FramingTests(unittest.TestCase):
         if not cls.server.started:
             raise RuntimeError('uvicorn did not start')
         cls.port = cls.server.servers[0].sockets[0].getsockname()[1]
+        raw = raw_request(cls.port, 'POST', '/auth/setup', {
+            'X-FinEdu-Session': 'test-session',
+            'Content-Length': str(len(ENVELOPE)),
+        }, ENVELOPE)
+        if not raw.startswith(b'HTTP/1.1 201'):
+            raise RuntimeError('admin setup failed: ' + raw[:200].decode('latin1'))
+        cls.token = json.loads(raw.split(b'\r\n\r\n', 1)[1])['token']
 
     @classmethod
     def tearDownClass(cls):
         cls.server.should_exit = True
         cls.thread.join(5)
+        cls.folder.cleanup()
 
     def request(self, method, path, headers, body=b''):
-        head = f'{method} {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n'
-        head += ''.join(f'{key}: {value}\r\n' for key, value in headers.items()) + '\r\n'
-        with socket.create_connection(('127.0.0.1', self.port), timeout=5) as sock:
-            sock.sendall(head.encode() + body)
-            chunks = []
-            while data := sock.recv(65536):
-                chunks.append(data)
-        return b''.join(chunks)
+        return raw_request(self.port, method, path, headers, body)
 
     def test_chunked_with_small_declared_length_is_rejected(self):
         raw = self.request('POST', '/jobs', {
@@ -76,6 +97,7 @@ class FramingTests(unittest.TestCase):
         # At exactly 200_000 bytes the body reaches the handler, which rejects the missing key.
         raw = self.request('POST', '/jobs', {
             'X-FinEdu-Session': 'test-session',
+            'X-FinEdu-Auth': self.token,
             'Content-Type': 'application/json',
             'Content-Length': str(len(body)),
         }, body)
@@ -90,6 +112,12 @@ class FramingTests(unittest.TestCase):
         self.assertTrue(raw.startswith(b'HTTP/1.1 413'), raw[:120])
 
     def test_plain_request_still_works(self):
-        raw = self.request('GET', '/status', {'X-FinEdu-Session': 'test-session'})
+        raw = self.request('GET', '/status', {'X-FinEdu-Session': 'test-session',
+                                              'X-FinEdu-Auth': self.token})
         self.assertTrue(raw.startswith(b'HTTP/1.1 200'), raw[:80])
         self.assertIn(b'"configured":false', raw.replace(b' ', b''))
+
+    def test_protected_route_requires_the_account_token(self):
+        raw = self.request('GET', '/status', {'X-FinEdu-Session': 'test-session'})
+        self.assertTrue(raw.startswith(b'HTTP/1.1 401'), raw[:80])
+        self.assertIn(b'cache-control: no-store', raw.lower())

@@ -1,4 +1,5 @@
 import asyncio
+import os
 import secrets
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, suppress
@@ -10,8 +11,18 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
 
+from .accounts import (AccountStore, AlreadyInitialized, Auth, InvalidPassword, Locked,
+                       NotInitialized, Unavailable, USERNAME, derive_secret_entropy,
+                       parse_password)
 from .agent import AgentError, Generation, Model, Scheduler, list_models
 from .vault import Vault, dpapi, valid_key
+
+# Account endpoints that answer before a bearer token exists.
+AUTH_FREE = ('/auth/state', '/auth/setup', '/auth/login')
+# The DeepSeek key has no UI: it comes from the environment and is sealed per account.
+SECRET_ENV = 'FINEDU_DEEPSEEK_KEY'
+PASSWORD_RULE = '密码长度需为 8–128 位，且不含控制字符。'
+ACCOUNT_UNAVAILABLE = '账户数据不可用，请检查本地账户文件。'
 
 
 class HistoryMessage(BaseModel):
@@ -34,16 +45,19 @@ class Submission(BaseModel):
         return prompt.strip()
 
 
-def create_app(token: str, vault: Vault, transport=None) -> FastAPI:
+def create_app(token: str, vault: Vault, transport=None,
+               accounts: AccountStore | None = None) -> FastAPI:
     if not token:
         raise ValueError('Session token required')
+    auth = Auth(accounts or AccountStore())
+    account_lock = asyncio.Lock()
     credential_lock = asyncio.Lock()
     catalog_lock = asyncio.Lock()
     key: bytes | None = None
     credential_revision = 0
     catalog: dict[str, Model] = {}
-    remembered = False
     load_error = False
+    sealed = False
 
     async def collect():
         while True:
@@ -52,13 +66,10 @@ def create_app(token: str, vault: Vault, transport=None) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        nonlocal key, remembered, load_error, scheduler, pool
+        nonlocal key, scheduler, pool
         with ThreadPoolExecutor(max_workers=1, thread_name_prefix='vault') as pool:
-            try:
-                key = await asyncio.get_running_loop().run_in_executor(pool, vault.load)
-                remembered = key is not None
-            except (OSError, ValueError):
-                load_error = True
+            # The DeepSeek key stays sealed until a login supplies the password-derived entropy.
+            await asyncio.get_running_loop().run_in_executor(pool, auth.load)
             async with httpx.AsyncClient(transport=transport, trust_env=False,
                                          timeout=httpx.Timeout(10, read=1800),
                                          limits=httpx.Limits(max_connections=4)) as client:
@@ -84,13 +95,19 @@ def create_app(token: str, vault: Vault, transport=None) -> FastAPI:
         if 'origin' in request.headers or not secrets.compare_digest(supplied, token.encode()):
             return JSONResponse({'detail': '拒绝访问。'}, status_code=403, headers=no_store)
         if request.method in ('PUT', 'POST'):
-            limit = 4096 if request.method == 'PUT' else 200_000
+            auth_route = request.url.path.startswith('/auth/')
+            limit = 4096 if request.method == 'PUT' or auth_route else 200_000
             size = request.headers.get('Content-Length', '')
             # h11 prefers Transfer-Encoding over Content-Length; reject chunked bodies so the
             # declared size cap cannot be bypassed while the body is buffered.
             if ('transfer-encoding' in request.headers or not size.isdecimal()
                     or len(size) > 6 or int(size) > limit):
                 return JSONResponse({'detail': '请求大小无效。'}, status_code=413, headers=no_store)
+        # The process session only proves the caller is this app; the account token proves the
+        # user behind it. Everything except the three sign-in routes needs both.
+        if request.url.path not in AUTH_FREE and not auth.verify(
+                request.headers.get('X-FinEdu-Auth', '').encode('utf-8')):
+            return JSONResponse({'detail': '请先登录。'}, status_code=401, headers=no_store)
         response = await call_next(request)
         response.headers['Cache-Control'] = 'no-store'
         return response
@@ -99,9 +116,111 @@ def create_app(token: str, vault: Vault, transport=None) -> FastAPI:
     async def invalid(request: Request, exc: RequestValidationError):
         return JSONResponse({'detail': '请检查任务类型、输入长度、对话历史及所选模型参数。'}, status_code=422)
 
+    def bearer(request: Request) -> bytes:
+        return request.headers.get('X-FinEdu-Auth', '').encode('utf-8')
+
+    @api.get('/auth/state')
+    async def auth_state(request: Request):
+        return auth.state(bearer(request))
+
+    async def read_password(request: Request) -> bytes:
+        # The desktop app wraps the password with DPAPI, so it never crosses the loopback socket
+        # in the clear; the envelope is capped at 4096 bytes by the middleware.
+        envelope = await request.body()
+        try:
+            value = await asyncio.get_running_loop().run_in_executor(
+                pool, lambda: dpapi(envelope, decrypt=True))
+        except OSError:
+            raise HTTPException(400, '密码解密失败，请重新输入。') from None
+        text = parse_password(value)
+        if text is None:
+            raise HTTPException(400, PASSWORD_RULE)
+        return text.encode('utf-8')
+
+    def read_secret(password: bytes, salt: bytes) -> tuple[bytes | None, bool]:
+        """Derive the account entropy, then let the environment variable win or unseal the blob.
+
+        The second value tells the caller whether the key is sealed for the next login.
+        """
+        entropy = derive_secret_entropy(password, salt)
+        supplied = os.environ.get(SECRET_ENV, '').encode('utf-8')
+        if supplied:
+            if not valid_key(supplied):
+                raise ValueError('Invalid environment key')
+            try:
+                vault.replace(supplied, entropy)
+            except OSError:
+                # Usable for this session, but the next login needs the variable again.
+                return supplied, False
+            return supplied, True
+        value = vault.load(entropy)
+        return value, value is not None
+
+    async def bind_secret(password: bytes) -> None:
+        """Seal or unseal the DeepSeek key with entropy derived from the account password."""
+        nonlocal key, load_error, credential_revision, catalog, sealed
+        record = auth.record
+        if record is None:
+            return
+        failed = stored = False
+        try:
+            # PBKDF2, DPAPI and the file all stay on the worker thread.
+            value, stored = await asyncio.get_running_loop().run_in_executor(
+                pool, read_secret, password, record['salt'])
+        except (OSError, ValueError):
+            value, failed = None, True
+        async with credential_lock:
+            if value != key:
+                await scheduler.cancel_all()
+                credential_revision += 1
+                catalog = {}
+            key, load_error, sealed = value, failed, stored
+
+    @api.post('/auth/setup', status_code=201)
+    async def setup(request: Request):
+        password = await read_password(request)
+        async with account_lock:
+            try:
+                token = await asyncio.get_running_loop().run_in_executor(pool, auth.setup, password)
+            except AlreadyInitialized:
+                raise HTTPException(409, '管理员账户已存在，请直接登录。') from None
+            except Unavailable:
+                raise HTTPException(503, ACCOUNT_UNAVAILABLE) from None
+            await bind_secret(password)
+            return {'token': token, 'username': USERNAME}
+
+    @api.post('/auth/login')
+    async def login(request: Request):
+        password = await read_password(request)
+        async with account_lock:
+            try:
+                token = await asyncio.get_running_loop().run_in_executor(pool, auth.login, password)
+            except NotInitialized:
+                raise HTTPException(409, '尚未设置管理员密码，请先设置。') from None
+            except InvalidPassword:
+                raise HTTPException(401, '账号或密码不正确。') from None
+            except Locked:
+                raise HTTPException(429, '登录尝试过多，请稍后再试。') from None
+            except Unavailable:
+                raise HTTPException(503, ACCOUNT_UNAVAILABLE) from None
+            await bind_secret(password)
+            return {'token': token, 'username': USERNAME}
+
+    @api.delete('/auth/logout')
+    async def logout(request: Request):
+        nonlocal key, load_error, credential_revision, catalog, sealed
+        auth.logout(bearer(request))
+        async with credential_lock:
+            await scheduler.cancel_all()
+            key, load_error, sealed = None, False, False
+            credential_revision += 1
+            catalog = {}
+        return {'authenticated': False}
+
     @api.get('/status')
     async def status():
-        return dict(configured=key is not None, remembered=remembered, loadError=load_error)
+        # sealed tells the UI whether the key survives the next login, not just this session.
+        return dict(configured=key is not None, loadError=load_error, stored=sealed)
 
     @api.get('/models')
     async def models():
@@ -126,35 +245,6 @@ def create_app(token: str, vault: Vault, transport=None) -> FastAPI:
             for m in fetched.values()
         ]}
 
-    async def change_key(value: bytes | None, persist: bool):
-        nonlocal key, remembered, load_error, credential_revision, catalog
-        async with credential_lock:
-            try:
-                await asyncio.get_running_loop().run_in_executor(pool, vault.replace, value, persist)
-            except OSError:
-                raise HTTPException(503, '密钥存储不可用，未更改配置。') from None
-            await scheduler.cancel_all()
-            key, remembered, load_error = value, persist, False
-            credential_revision += 1
-            catalog = {}
-            return await status()
-
-    @api.put('/credential')
-    async def configure(request: Request, remember: bool = False):
-        envelope = await request.body()
-        try:
-            value = await asyncio.get_running_loop().run_in_executor(
-                pool, lambda: dpapi(envelope, decrypt=True))
-        except OSError:
-            raise HTTPException(400, '密钥解密失败，请重新输入。') from None
-        if not valid_key(value):
-            raise HTTPException(400, '请输入有效的 Secret Key，不含空格或换行。')
-        return await change_key(value, remember)
-
-    @api.delete('/credential')
-    async def forget():
-        return await change_key(None, False)
-
     @api.post('/jobs', status_code=202)
     async def submit(data: Submission):
         async with credential_lock:
@@ -163,7 +253,8 @@ def create_app(token: str, vault: Vault, transport=None) -> FastAPI:
             model = catalog.get(data.model)
             if model is None:
                 raise HTTPException(409, '所选模型不可用，请刷新模型列表。')
-            if data.effort != 'none' and data.effort not in model.levels:
+            # 'none' is only an internal fallback when the provider lists no levels.
+            if data.effort not in (model.levels or ('none',)):
                 raise HTTPException(422, '所选模型不支持该思考等级。')
             total_chars = len(data.prompt) + sum(len(m.content) for m in data.history)
             if total_chars > 28_000:

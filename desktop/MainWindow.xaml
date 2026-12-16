@@ -12,6 +12,43 @@
             <Setter Property="BorderBrush" Value="{StaticResource Line}"/><Setter Property="BorderThickness" Value="1"/>
             <Setter Property="Padding" Value="22,18"/>
         </Style>
+        <Style x:Key="ChatAction" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="Padding" Value="7,5"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="{StaticResource Muted}"/>
+            <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter Property="Background" Value="#DDEEEB"/>
+                    <Setter Property="Foreground" Value="{StaticResource Teal}"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="ChatSend" TargetType="Button" BasedOn="{StaticResource Primary}">
+            <Setter Property="Width" Value="34"/>
+            <Setter Property="Height" Value="34"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Circle" CornerRadius="17" Background="{TemplateBinding Background}">
+                            <Path x:Name="Arrow" Data="M0,7 L7,0 14,7 M7,0 V15" Stroke="White" StrokeThickness="1.9"
+                                  StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                  HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Circle" Property="Background" Value="#00564F"/></Trigger>
+                            <Trigger Property="IsPressed" Value="True"><Setter TargetName="Circle" Property="Opacity" Value="0.8"/></Trigger>
+                            <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Circle" Property="Background" Value="#9BBDB9"/></Trigger>
+                            <Trigger Property="Tag" Value="Stop">
+                                <Setter TargetName="Arrow" Property="Data" Value="M0,0 H10 V10 H0 Z"/>
+                                <Setter TargetName="Arrow" Property="Fill" Value="White"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
         <Style TargetType="RadioButton" x:Key="Mode">
             <Setter Property="Cursor" Value="Hand"/><Setter Property="Margin" Value="0,0,9,0"/>
             <Setter Property="Template">
@@ -105,19 +142,20 @@
                 <Border Height="1" Background="#315056" Margin="0,0,0,16"/>
                 <TextBlock Text="DeepSeek API" FontFamily="Segoe UI" Foreground="White" FontWeight="SemiBold"/>
                 <TextBlock x:Name="KeyState" Text="正在连接本地服务…" TextWrapping="Wrap" Foreground="#BCD1D2" FontSize="12" Margin="0,5,0,12"/>
-                <Button x:Name="Settings" Content="密钥设置" Click="OpenSettings" IsEnabled="False" Background="#21474E" BorderThickness="0" Foreground="White"/>
+                <Button x:Name="Account" Content="正在登录…" Click="OpenAccount" IsEnabled="False" Background="#21474E" BorderThickness="0" Foreground="White"
+                        ToolTip="本地服务断开或登录失效时，点击重新连接或重新登录"/>
             </StackPanel>
         </Grid>
         <Grid Grid.Column="1" Margin="30,22,30,20">
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
-                <RowDefinition Height="*"/><RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
             <StackPanel Orientation="Horizontal" Margin="0,0,0,18">
                 <TextBlock Text="AI 教育工作台" FontSize="25" FontWeight="Bold"/>
             </StackPanel>
             <UniformGrid x:Name="Modes" Grid.Row="1" Rows="1" Margin="0,0,-9,16" SizeChanged="ModesResized">
-                <RadioButton Style="{StaticResource Mode}" Tag="&#xE8BD;" Content="知识答疑" Checked="ModeChanged"/>
+                <RadioButton x:Name="TutorMode" Style="{StaticResource Mode}" Tag="&#xE8BD;" Content="知识答疑" Checked="ModeChanged"/>
                 <RadioButton Style="{StaticResource Mode}" Tag="&#xE8A5;" Content="备课设计" Checked="ModeChanged"/>
                 <RadioButton Style="{StaticResource Mode}" Tag="&#xE70F;" Content="练习生成" Checked="ModeChanged"/>
                 <RadioButton Style="{StaticResource Mode}" Tag="&#xE9D5;" Content="作业点评" Checked="ModeChanged"/>
@@ -129,57 +167,142 @@
                     <TranslateTransform x:Name="AccentOffset"/>
                 </Border.RenderTransform>
             </Border>
-            <Border Grid.Row="2" Style="{StaticResource Panel}" Margin="0,0,0,16">
+            <Border x:Name="Composer">
+                <Border.Style>
+                    <Style TargetType="Border" BasedOn="{StaticResource Panel}">
+                        <Setter Property="Grid.Row" Value="2"/>
+                        <Setter Property="Margin" Value="0,0,0,16"/>
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding IsChecked, ElementName=TutorMode}" Value="True">
+                                <Setter Property="Grid.Row" Value="4"/>
+                                <Setter Property="CornerRadius" Value="20"/>
+                                <Setter Property="Margin" Value="0,12,0,0"/>
+                                <Setter Property="Padding" Value="12,14,12,11"/>
+                                <Setter Property="BorderBrush" Value="#C8DBD9"/>
+                            </DataTrigger>
+                            <MultiDataTrigger>
+                                <MultiDataTrigger.Conditions>
+                                    <Condition Binding="{Binding IsChecked, ElementName=TutorMode}" Value="True"/>
+                                    <Condition Binding="{Binding IsKeyboardFocusWithin, RelativeSource={RelativeSource Self}}" Value="True"/>
+                                </MultiDataTrigger.Conditions>
+                                <Setter Property="BorderBrush" Value="#55A99D"/>
+                            </MultiDataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </Border.Style>
                 <Grid>
-                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                    <DockPanel>
+                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                    <DockPanel x:Name="TaskQuestion">
                         <TextBlock x:Name="Question" FontWeight="SemiBold" FontSize="16"/>
                         <Button x:Name="Example" Content="填入示例" Click="UseExample" Padding="9,3" BorderThickness="0" Foreground="{StaticResource Teal}" HorizontalAlignment="Right" FontSize="13"/>
                     </DockPanel>
-                    <Grid Grid.Row="1" Height="94" Margin="0,12,0,14">
+                    <Grid Grid.Row="1">
+                        <Grid.Style>
+                            <Style TargetType="Grid">
+                                <Setter Property="Height" Value="94"/>
+                                <Setter Property="Margin" Value="0,12,0,14"/>
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding IsChecked, ElementName=TutorMode}" Value="True">
+                                        <Setter Property="Height" Value="Auto"/>
+                                        <Setter Property="MinHeight" Value="40"/>
+                                        <Setter Property="MaxHeight" Value="132"/>
+                                        <Setter Property="Margin" Value="5,0,5,8"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </Grid.Style>
                         <TextBox x:Name="Prompt" MaxLength="8000" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" BorderThickness="0" FontSize="15" Padding="0,2" TextChanged="PromptChanged" PreviewKeyDown="Shortcut"/>
                         <TextBlock x:Name="Hint" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="2,2,12,0" IsHitTestVisible="False"/>
                     </Grid>
                     <DockPanel Grid.Row="2">
+                        <Button x:Name="ChatActions" Style="{StaticResource ChatAction}" Click="OpenChatActions"
+                                ToolTip="更多操作" AutomationProperties.Name="更多操作" Width="32" Height="32" Margin="0,0,8,0">
+                            <Path Stroke="{StaticResource Ink}" StrokeThickness="1.6" Data="M0,7 H14 M7,0 V14" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                            <Button.ContextMenu>
+                                <ContextMenu Placement="Top">
+                                    <MenuItem Header="填入示例" Click="UseExample"/>
+                                    <MenuItem Header="清空输入" Click="ClearInput"/>
+                                    <Separator/>
+                                    <MenuItem Header="新建对话" Click="NewTask"/>
+                                </ContextMenu>
+                            </Button.ContextMenu>
+                        </Button>
                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                             <local:ModelMenu x:Name="ModelSelector" Margin="0,0,10,0" VerticalAlignment="Center"/>
-                            <Button Content="清空" Click="ClearInput" BorderThickness="0" Foreground="{StaticResource Muted}" Margin="0,0,8,0"/>
+                            <Button x:Name="ClearButton" Content="清空" Click="ClearInput" BorderThickness="0" Foreground="{StaticResource Muted}" Margin="0,0,8,0"/>
                             <Button x:Name="Run" Style="{StaticResource Primary}" Click="Submit" Content="提交任务   ↗" Padding="22,10" IsEnabled="False"/>
+                            <Button x:Name="ChatStop" Style="{StaticResource ChatSend}" Tag="Stop" Click="StopJob" Visibility="Collapsed"
+                                    ToolTip="停止生成" AutomationProperties.Name="停止生成"/>
                         </StackPanel>
                         <TextBlock x:Name="LengthLabel" Foreground="{StaticResource Muted}" VerticalAlignment="Center" FontSize="12"
                                    TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"/>
                     </DockPanel>
                 </Grid>
             </Border>
-            <Border Grid.Row="3" Style="{StaticResource Panel}">
+            <Border Grid.Row="3">
+                <Border.Style>
+                    <Style TargetType="Border" BasedOn="{StaticResource Panel}">
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding IsChecked, ElementName=TutorMode}" Value="True">
+                                <Setter Property="Padding" Value="0"/>
+                                <Setter Property="Background" Value="Transparent"/>
+                                <Setter Property="BorderThickness" Value="0"/>
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </Border.Style>
                 <Grid>
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/>
                     </Grid.RowDefinitions>
-                    <DockPanel Margin="0,0,0,12">
-                        <TextBlock x:Name="ResultTitle" Text="生成结果" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                        <TextBlock x:Name="ResultStatus" Margin="12,0" Foreground="{StaticResource Teal}" FontSize="13" VerticalAlignment="Center"/>
-                        <StackPanel HorizontalAlignment="Right" Orientation="Horizontal">
+                    <DockPanel x:Name="ResultHeader" Margin="0,0,0,12">
+                        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                             <Button x:Name="Stop" Visibility="Collapsed" Click="StopJob" Content="取消任务" FontSize="13" Padding="12,5"/>
                             <Button x:Name="Copy" IsEnabled="False" Click="CopyAnswer" Content="复制结果" FontSize="13" Padding="12,5" Margin="8,0,0,0"/>
                         </StackPanel>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="ResultTitle" Text="生成结果" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                            <TextBlock x:Name="ResultStatus" Grid.Column="1" Margin="12,0" Foreground="{StaticResource Teal}" FontSize="13" VerticalAlignment="Center"/>
+                            <Grid.Style>
+                                <Style TargetType="Grid">
+                                    <Setter Property="HorizontalAlignment" Value="Left"/>
+                                    <Style.Triggers>
+                                        <DataTrigger Binding="{Binding IsChecked, ElementName=TutorMode}" Value="True">
+                                            <Setter Property="HorizontalAlignment" Value="Stretch"/>
+                                        </DataTrigger>
+                                    </Style.Triggers>
+                                </Style>
+                            </Grid.Style>
+                        </Grid>
                     </DockPanel>
                     <local:ThinkingPanel Grid.Row="1" x:Name="AnswerThinking" Margin="-6,-3,0,9"/>
                     <local:MarkdownView Grid.Row="2" x:Name="Answer" FontSize="15" Foreground="{StaticResource Ink}"/>
                     <ScrollViewer Grid.Row="2" x:Name="ConversationScroll" Visibility="Collapsed" VerticalScrollBarVisibility="Auto"
-                                  HorizontalScrollBarVisibility="Disabled" Focusable="False">
-                        <ItemsControl x:Name="ConversationList" Focusable="False">
+                                  HorizontalScrollBarVisibility="Disabled" Focusable="False" ScrollChanged="ConversationScrolled">
+                        <ItemsControl x:Name="ConversationList" Focusable="False" Margin="10,6,14,0">
                             <ItemsControl.ItemTemplate>
                                 <DataTemplate>
-                                    <Border x:Name="Bubble" CornerRadius="12" Padding="14,10" Margin="0,0,0,10" MaxWidth="720"
-                                            HorizontalAlignment="Left" Background="White" BorderBrush="{StaticResource Line}" BorderThickness="1">
+                                    <Border x:Name="Bubble" CornerRadius="15" Margin="0,0,0,18">
                                         <StackPanel>
                                             <local:ThinkingPanel x:Name="Reasoning" Margin="-6,-3,0,6" Text="{Binding Reasoning}"/>
                                             <local:MarkdownView x:Name="Body" Compact="True" Text="{Binding Text}" Foreground="{StaticResource Ink}" FontSize="15"/>
+                                            <StackPanel x:Name="MessageActions" Orientation="Horizontal" Margin="-6,7,0,0">
+                                                <Button Style="{StaticResource ChatAction}" Click="CopyMessage" ToolTip="复制这条回答"
+                                                        AutomationProperties.Name="复制这条回答">
+                                                    <Path Data="M4,3 V1 Q4,0 5,0 H12 Q13,0 13,1 V8 Q13,9 12,9 H10 M1,4 H8 Q9,4 9,5 V12 Q9,13 8,13 H1 Q0,13 0,12 V5 Q0,4 1,4 Z"
+                                                          Stroke="{StaticResource Muted}" StrokeThickness="1.2" StrokeLineJoin="Round"/>
+                                                </Button>
+                                                <TextBlock Text="{Binding Time}" Foreground="{StaticResource Muted}" FontSize="12" VerticalAlignment="Center" Margin="6,0"/>
+                                            </StackPanel>
                                         </StackPanel>
                                     </Border>
                                     <DataTemplate.Triggers>
                                         <DataTrigger Binding="{Binding Role}" Value="user">
+                                            <Setter TargetName="MessageActions" Property="Visibility" Value="Collapsed"/>
                                             <Setter TargetName="Bubble" Property="HorizontalAlignment" Value="Right"/>
                                             <Setter TargetName="Bubble" Property="MaxWidth" Value="600"/>
                                             <Setter TargetName="Bubble" Property="Padding" Value="13,9"/>
@@ -189,10 +312,14 @@
                                             <Setter TargetName="Body" Property="InvertSurface" Value="True"/>
                                         </DataTrigger>
                                         <DataTrigger Binding="{Binding State}" Value="pending">
+                                            <Setter TargetName="MessageActions" Property="Visibility" Value="Collapsed"/>
                                             <Setter TargetName="Body" Property="Foreground" Value="{StaticResource Muted}"/>
                                             <Setter TargetName="Body" Property="PlainMode" Value="True"/>
                                         </DataTrigger>
                                         <DataTrigger Binding="{Binding State}" Value="error">
+                                            <Setter TargetName="MessageActions" Property="Visibility" Value="Collapsed"/>
+                                            <Setter TargetName="Bubble" Property="Padding" Value="13,9"/>
+                                            <Setter TargetName="Bubble" Property="BorderThickness" Value="1"/>
                                             <Setter TargetName="Bubble" Property="Background" Value="#FFF6F4"/>
                                             <Setter TargetName="Bubble" Property="BorderBrush" Value="#E7B3AA"/>
                                             <Setter TargetName="Body" Property="Foreground" Value="#A23B2A"/>
@@ -207,13 +334,28 @@
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
                     </ScrollViewer>
+                    <Button x:Name="JumpToLatest" Grid.Row="2" VerticalAlignment="Bottom" HorizontalAlignment="Center"
+                            Margin="0,0,0,6" Padding="12,5" Click="JumpToLatestClick" Visibility="Collapsed" FontSize="12"
+                            Foreground="{StaticResource Teal}" Content="↓  回到最新"/>
                     <StackPanel Grid.Row="2" x:Name="Empty" VerticalAlignment="Center" HorizontalAlignment="Center">
-                        <TextBlock Text="&#xE8F1;" Foreground="#468A82" FontFamily="Segoe MDL2 Assets" FontSize="32" HorizontalAlignment="Center"/>
-                        <TextBlock x:Name="EmptyText" Text="输入问题，或从示例开始" Foreground="{StaticResource Muted}" Margin="0,12,0,0"/>
+                        <TextBlock x:Name="TaskEmptyIcon" Text="&#xE8F1;" Foreground="#468A82" FontFamily="Segoe MDL2 Assets" FontSize="32" HorizontalAlignment="Center"/>
+                        <StackPanel x:Name="ChatWelcome">
+                            <Grid HorizontalAlignment="Center" Width="64" Height="58">
+                                <Path Data="M6,20 L27,14 48,20 V49 L27,43 6,49 Z M27,14 V43" Stroke="{StaticResource Teal}" Fill="#B9EDDE" StrokeThickness="2.5" StrokeLineJoin="Round"/>
+                                <Path Data="M49,0 Q51,11 61,12 Q51,14 49,24 Q47,14 37,12 Q47,11 49,0 Z" Fill="#008B79"/>
+                            </Grid>
+                            <TextBlock Text="今天想弄懂什么？" HorizontalAlignment="Center" FontSize="23" FontWeight="SemiBold" Margin="0,10,0,0"/>
+                        </StackPanel>
+                        <TextBlock x:Name="EmptyText" Text="输入问题，或从示例开始" HorizontalAlignment="Center" Foreground="{StaticResource Muted}" Margin="0,10,0,0"/>
+                        <StackPanel x:Name="ChatExamples" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,22,0,0">
+                            <Button Click="UseExample" Content="单利和复利有什么区别？" Padding="13,8" FontSize="13"/>
+                            <Button Click="UseChatExample" Content="为什么天空是蓝色的？" Padding="13,8" FontSize="13" Margin="10,0"/>
+                            <Button Click="UseChatExample" Content="如何理解勾股定理？" Padding="13,8" FontSize="13"/>
+                        </StackPanel>
                     </StackPanel>
                 </Grid>
             </Border>
-            <TextBlock Grid.Row="4" Text="内容由 AI 生成，请核对关键知识点。提交前请移除学生姓名、联系方式等个人信息。" Foreground="{StaticResource Muted}" Margin="0,12,0,0" FontSize="12" TextWrapping="Wrap"/>
+            <TextBlock Grid.Row="5" Text="内容由 AI 生成，请核对关键知识点。提交前请移除学生姓名、联系方式等个人信息。" Foreground="{StaticResource Muted}" Margin="0,12,0,0" FontSize="12" TextWrapping="Wrap" TextAlignment="Center"/>
         </Grid>
         <local:CaptionButtons Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Top"/>
     </Grid>

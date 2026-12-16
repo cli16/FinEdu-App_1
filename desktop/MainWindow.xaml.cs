@@ -21,6 +21,12 @@ internal sealed class ChatMessage(string role, string text, string state = "norm
     private bool failed;
 
     public string Role { get; } = role;
+    public string Time { get; private set; } = DateTime.Now.ToString("HH:mm");
+    public void MarkAnswered()
+    {
+        Time = DateTime.Now.ToString("HH:mm");
+        Changed(nameof(Time));
+    }
     public string Text { get => content; set { if (content == value) return; content = value; Changed(nameof(Text)); } }
     /// <summary>The optional thinking chain that produced this answer; empty when none was returned.</summary>
     public string Reasoning { get => reasoning; set { if (reasoning == value) return; reasoning = value; Changed(nameof(Reasoning)); } }
@@ -102,6 +108,7 @@ public partial class MainWindow : Window
     private bool modelCanRefresh;
     private int modelLoad;
     private Status? status;
+    private bool loginCancelled;
     private Mode mode = Options[0];
     private Entry? Selected => History.SelectedItem as Entry;
 
@@ -202,25 +209,62 @@ public partial class MainWindow : Window
             Prompt.Focus();
             await ShowStatusAsync();
         }
+        else if (loginCancelled) Close();
     }
 
     private async Task<bool> EnsureStartedAsync()
     {
-        if (status != null) return true;
+        if (status != null && !service.AuthLost) return true;
+        if (service.AuthLost) Account.Content = "登录已失效";
+        loginCancelled = false;
         try
         {
-            status = await service.StartAsync(lifetime.Token);
+            // A fresh backend needs a new process session; a live one only needs the account again.
+            var auth = status == null ? await service.StartAsync(lifetime.Token)
+                                      : await service.AuthState(lifetime.Token);
+            if (!await EnsureAuthenticatedAsync(auth))
+            {
+                if (loginCancelled)
+                {
+                    service.Stop();
+                    Account.Content = "未登录";
+                    KeyState.Text = "尚未登录，点击左下角账户重新登录。";
+                    EmptyText.Text = "本地服务不可用，点击左下角账户重试";
+                    Account.IsEnabled = true;
+                    RefreshInput();
+                }
+                return false;
+            }
+            status = await service.Status(lifetime.Token);
             return true;
         }
         catch (Exception ex) when (!lifetime.IsCancellationRequested)
         {
             KeyState.Text = ex is ServiceError ? ex.Message : "本地服务启动失败，请检查依赖后重启。";
-            EmptyText.Text = "本地服务不可用，点击左下角「密钥设置」重试";
-            Settings.IsEnabled = true;
+            EmptyText.Text = "本地服务不可用，点击左下角账户重试";
+            Account.IsEnabled = true;
             RefreshInput();
             return false;
         }
         catch (Exception) when (lifetime.IsCancellationRequested) { return false; }
+    }
+
+    /// <summary>Signs the bound admin account in; the dialog is modal so nothing else runs meanwhile.</summary>
+    private async Task<bool> EnsureAuthenticatedAsync(AuthState auth)
+    {
+        if (auth.Authenticated) return true;
+        if (auth.LoadError)
+        {
+            Account.Content = "未登录";
+            KeyState.Text = "账户数据不可用，请检查本地账户文件。";
+            Account.IsEnabled = true;
+            RefreshInput();
+            return false;
+        }
+        var dialog = new LoginWindow(service, auth.Initialized, lifetime.Token) { Owner = this };
+        if (dialog.ShowDialog() == true) return true;
+        loginCancelled = true;
+        return false;
     }
 
     private void OnBackendExited()
@@ -230,9 +274,10 @@ public partial class MainWindow : Window
         {
             if (lifetime.IsCancellationRequested || status == null) return;
             status = null;
-            ClearModels("本地服务已断开，点击「密钥设置」重试或重启应用。");
-            Settings.IsEnabled = true;
-            KeyState.Text = "本地服务已断开，点击「密钥设置」重试或重启应用。";
+            Account.Content = "未登录";
+            ClearModels("本地服务已断开，点击左下角账户重试或重启应用。");
+            Account.IsEnabled = true;
+            KeyState.Text = "本地服务已断开，点击左下角账户重试或重启应用。";
             foreach (var entry in entries.Where(x => x.Active).ToList())
                 ApplyUpdate(entry, new("", "failed", "", "本地服务已断开，请重启应用。"));
             RefreshInput();
@@ -242,9 +287,11 @@ public partial class MainWindow : Window
     private Task ShowStatusAsync()
     {
         if (status == null) return Task.CompletedTask;
-        Settings.IsEnabled = true;
-        KeyState.Text = status.LoadError ? "读取失败，请重新设置" : !status.Configured ? "尚未配置密钥" :
-            status.Remembered ? "已配置 · 当前用户加密保存" : "已配置 · 仅本次使用";
+        Account.IsEnabled = true;
+        Account.Content = $"已登录：{service.Username ?? "admin"}";
+        KeyState.Text = status.LoadError ? "密钥不可用，请检查环境变量 FINEDU_DEEPSEEK_KEY 后重启。" :
+            !status.Configured ? "尚未配置密钥（设置环境变量 FINEDU_DEEPSEEK_KEY 后重启）" :
+            status.Stored ? "已配置 · 账户绑定加密保存" : "已配置 · 仅本次运行（加密保存失败）";
         return RefreshModelsAsync();
     }
 
@@ -262,7 +309,7 @@ public partial class MainWindow : Window
     private async Task RefreshModelsAsync()
     {
         var previousModelId = selectedModel?.Id;
-        var previousEffort = selectedEffort;
+        var previousEffort = selectedModel?.Levels.Length > 0 ? selectedEffort : null;
         modelLoad++;
         var request = modelLoad;
         var ct = lifetime.Token;
@@ -271,12 +318,12 @@ public partial class MainWindow : Window
         selectedEffort = "none";
         if (status == null)
         {
-            SetModelState("本地服务已断开，点击「密钥设置」重试或重启应用。", false, false, false);
+            SetModelState("本地服务已断开，点击左下角账户重试或重启应用。", false, false, false);
             return;
         }
         if (!status.Configured)
         {
-            SetModelState("配置密钥后加载模型", false, false, false);
+            SetModelState("配置密钥后加载模型（设置环境变量 FINEDU_DEEPSEEK_KEY 后重启）", false, false, false);
             return;
         }
         SetModelState("正在读取 DeepSeek 模型列表…", false, true, false);
@@ -288,9 +335,7 @@ public partial class MainWindow : Window
             var previous = loaded.FirstOrDefault(x => x.Id == previousModelId);
             var next = previous ?? loaded.FirstOrDefault();
             selectedModel = next;
-            selectedEffort = next == null ? "none"
-                : previous != null && (previousEffort == "none" || next.Levels.Contains(previousEffort)) ? previousEffort
-                : DefaultEffort(next);
+            selectedEffort = next?.ResolveEffort(previous != null ? previousEffort : null) ?? "none";
             var failure = next == null ? "未找到可用的文本模型，请刷新重试。" : "";
             SetModelState(failure, failure.Length > 0, false, true);
         }
@@ -323,10 +368,7 @@ public partial class MainWindow : Window
 
     private void PickModel(ModelInfo model)
     {
-        if (selectedModel == null || selectedModel.Id != model.Id)
-            selectedEffort = DefaultEffort(model);
-        else if (selectedEffort != "none" && !model.Levels.Contains(selectedEffort))
-            selectedEffort = DefaultEffort(model);
+        selectedEffort = model.ResolveEffort(selectedModel?.Id == model.Id ? selectedEffort : null);
         selectedModel = model;
         RenderModelMenu();
         RefreshInput();
@@ -335,7 +377,7 @@ public partial class MainWindow : Window
     private void PickEffort(string effort)
     {
         if (selectedModel == null) return;
-        selectedEffort = effort == "none" || selectedModel.Levels.Contains(effort) ? effort : DefaultEffort(selectedModel);
+        selectedEffort = selectedModel.ResolveEffort(effort);
         RenderModelMenu();
         RefreshInput();
     }
@@ -345,23 +387,18 @@ public partial class MainWindow : Window
         var first = models.FirstOrDefault();
         if (first == null) return;
         selectedModel = first;
-        selectedEffort = DefaultEffort(first);
+        selectedEffort = first.ResolveEffort();
         RenderModelMenu();
         RefreshInput();
     }
 
-    private static string DefaultEffort(ModelInfo model) =>
-        model.DefaultLevel is { Length: > 0 } level && model.Levels.Contains(level) ? level : "none";
-
-    private async void OpenSettings(object sender, RoutedEventArgs e)
+    private async void OpenAccount(object sender, RoutedEventArgs e)
     {
-        if (status == null)
+        if (status == null || service.AuthLost)
         {
             if (!await EnsureStartedAsync() || status == null) return;
-            _ = ShowStatusAsync();
+            await ShowStatusAsync();
         }
-        var dialog = new KeyWindow(service, status, lifetime.Token) { Owner = this };
-        if (dialog.ShowDialog() == true) { status = dialog.Current; await ShowStatusAsync(); }
     }
 
     private void ModeChanged(object sender, RoutedEventArgs e)
@@ -416,20 +453,43 @@ public partial class MainWindow : Window
     }
     private void ClearInput(object sender, RoutedEventArgs e) { Prompt.Clear(); Prompt.Focus(); }
     private void UseExample(object sender, RoutedEventArgs e) { Prompt.Text = mode.Example; Prompt.Focus(); Prompt.CaretIndex = Prompt.Text.Length; }
+    private void UseChatExample(object sender, RoutedEventArgs e)
+    {
+        Prompt.Text = (string)((Button)sender).Content;
+        Prompt.Focus();
+        Prompt.CaretIndex = Prompt.Text.Length;
+    }
+
+    private void OpenChatActions(object sender, RoutedEventArgs e)
+    {
+        ChatActions.ContextMenu.PlacementTarget = ChatActions;
+        ChatActions.ContextMenu.IsOpen = true;
+    }
+
     private void PromptChanged(object sender, TextChangedEventArgs e) => RefreshInput();
 
     private void UpdateComposer()
     {
+        bool tutor = mode.Code == "tutor";
+        TaskQuestion.Visibility = ClearButton.Visibility = TaskEmptyIcon.Visibility =
+            tutor ? Visibility.Collapsed : Visibility.Visible;
+        ChatActions.Visibility = ChatWelcome.Visibility = ChatExamples.Visibility =
+            tutor ? Visibility.Visible : Visibility.Collapsed;
         Question.Text = Following ? "你想继续追问什么？" : mode.Question;
-        Hint.Text = Following ? "输入追问内容，按 Ctrl + Enter 发送；或点「新建任务」开始新对话" : "例如：" + mode.Example;
+        Hint.Text = tutor ? (Following ? "继续追问…" : "输入你的问题…") : "例如：" + mode.Example;
         Example.Visibility = Following ? Visibility.Collapsed : Visibility.Visible;
-        Run.Content = Following ? "发送追问   ↗" : "提交任务   ↗";
+        Run.Style = (Style)FindResource(tutor ? "ChatSend" : "Primary");
+        Run.Content = tutor ? (Following ? "发送追问" : "发送问题") : "提交任务   ↗";
+        Run.ToolTip = tutor ? "发送 (Ctrl + Enter)" : null;
+        Copy.Style = (Style)FindResource(tutor ? "ChatAction" : typeof(Button));
     }
 
     private void RefreshInput()
     {
         Hint.Visibility = Prompt.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-        LengthLabel.Text = $"{Prompt.Text.Length} / 8000        按下 Ctrl + Enter 进行{(Following ? "发送" : "提交")}";
+        LengthLabel.Text = mode.Code == "tutor"
+            ? $"{Prompt.Text.Length} / 8000     Ctrl + Enter 发送"
+            : $"{Prompt.Text.Length} / 8000        按下 Ctrl + Enter 进行提交";
         Run.IsEnabled = status?.Configured == true && selectedModel != null &&
             !string.IsNullOrWhiteSpace(Prompt.Text) && Prompt.Text.Length <= 8000 && !FollowingActive;
     }
@@ -478,6 +538,7 @@ public partial class MainWindow : Window
             entry.Pending = pending;
             entry.PendingUser = userMessage;
             Prompt.Clear();
+            Prompt.Focus();
             Render();
             ScrollConversationToEnd();
         }
@@ -532,6 +593,7 @@ public partial class MainWindow : Window
             {
                 pending.Text = entry.Info.Answer;
                 pending.Reasoning = entry.Info.Reasoning ?? "";
+                pending.MarkAnswered();
                 pending.State = "normal";
             }
             else if (state == "cancelled")
@@ -548,7 +610,11 @@ public partial class MainWindow : Window
             }
             entry.Pending = null;
             entry.PendingUser = null;
-            if (ReferenceEquals(Selected, entry)) ScrollConversationToEnd();
+            if (ReferenceEquals(Selected, entry))
+            {
+                if (AtConversationEnd) ScrollConversationToEnd();
+                RefreshInput();
+            }
         }
         Render();
     }
@@ -581,6 +647,16 @@ public partial class MainWindow : Window
         }), DispatcherPriority.Background);
     }
 
+    private bool AtConversationEnd => ConversationScroll.ScrollableHeight - ConversationScroll.VerticalOffset < 32;
+
+    private void ConversationScrolled(object sender, ScrollChangedEventArgs e)
+    {
+        if (e.OriginalSource != ConversationScroll) return;
+        JumpToLatest.Visibility = Following && !AtConversationEnd ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void JumpToLatestClick(object sender, RoutedEventArgs e) => ScrollConversationToEnd();
+
     private void Render()
     {
         var item = Selected;
@@ -588,14 +664,19 @@ public partial class MainWindow : Window
         Counter.Text = count == 0 ? "" : $"{count} 个进行中";
         var conversation = item is { IsConversation: true };
         var tutorIdle = item == null && mode.Code == "tutor";
-        ResultTitle.Text = conversation || tutorIdle ? "对话" : "生成结果";
+        ResultHeader.Visibility = tutorIdle ? Visibility.Collapsed : Visibility.Visible;
+        ResultTitle.Text = conversation ? item!.Title : "生成结果";
         ResultStatus.Text = item?.Label ?? "";
-        Stop.Visibility = item?.Info.State is "queued" or "running" ? Visibility.Visible : Visibility.Collapsed;
+        bool canStop = item?.Info.State is "queued" or "running";
+        Stop.Visibility = !conversation && canStop ? Visibility.Visible : Visibility.Collapsed;
+        ChatStop.Visibility = conversation && canStop ? Visibility.Visible : Visibility.Collapsed;
+        Run.Visibility = conversation && canStop ? Visibility.Collapsed : Visibility.Visible;
+        if (!conversation) JumpToLatest.Visibility = Visibility.Collapsed;
         Copy.Content = conversation ? "复制对话" : "复制结果";
         ConversationScroll.Visibility = conversation ? Visibility.Visible : Visibility.Collapsed;
         var source = conversation ? item!.Messages : null;
         if (!ReferenceEquals(ConversationList.ItemsSource, source)) ConversationList.ItemsSource = source;
-        Answer.Visibility = conversation ? Visibility.Collapsed : Visibility.Visible;
+        Answer.Visibility = conversation || tutorIdle ? Visibility.Collapsed : Visibility.Visible;
         // A conversation carries one thinking chain per bubble, so the shared panel stays empty.
         AnswerThinking.Text = conversation ? "" : item?.Info.Reasoning ?? "";
         if (conversation)
@@ -612,7 +693,7 @@ public partial class MainWindow : Window
         if (Answer.Text != text) Answer.Text = text;
         Empty.Visibility = text.Length > 0 ? Visibility.Collapsed : Visibility.Visible;
         EmptyText.Text = item == null
-            ? (mode.Code == "tutor" ? "输入问题，开始一段对话" : "输入问题，或从示例开始")
+            ? (tutorIdle ? "直接提问，或从下面的例子开始" : "输入问题，或从示例开始")
             : item.Active ? $"{item.Label}，可以继续新建任务" : "已取消，可编辑后重新提交";
     }
 
@@ -626,6 +707,17 @@ public partial class MainWindow : Window
     private void CopyAnswer(object sender, RoutedEventArgs e)
     {
         var text = Selected is { IsConversation: true } entry ? BuildTranscript(entry) : Answer.Text;
+        CopyText(text);
+    }
+
+    private void CopyMessage(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { DataContext: ChatMessage { Role: "assistant", State: "normal" } message })
+            CopyText(message.Text);
+    }
+
+    private void CopyText(string text)
+    {
         if (text.Length == 0) return;
         try { Clipboard.SetText(text); ResultStatus.Text = "已复制"; }
         catch (COMException) { ResultStatus.Text = "剪贴板忙，请重试"; }

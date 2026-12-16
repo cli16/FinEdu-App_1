@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using System.Net;
 using System.Net.Http;
 using System.Net.Http.Json;
 using System.Runtime.InteropServices;
@@ -10,13 +11,24 @@ using System.Text.Json.Serialization;
 
 namespace FinEduApp;
 
-internal record Status(bool Configured, bool Remembered, bool LoadError);
-internal record ModelInfo(string Id, string Name, string[] Levels, string? DefaultLevel, int? Limit, int? ContextWindow);
+internal record Status(bool Configured, bool LoadError, bool Stored);
+internal record AuthState(bool Initialized, bool Authenticated, bool LoadError);
+internal record AuthSession(string Token, string Username);
+internal record ModelInfo(string Id, string Name, string[] Levels, string? DefaultLevel, int? Limit, int? ContextWindow)
+{
+    public string ResolveEffort(string? preferred = null)
+    {
+        if (preferred != null && Levels.Contains(preferred)) return preferred;
+        if (DefaultLevel != null && Levels.Contains(DefaultLevel)) return DefaultLevel;
+        return Levels.FirstOrDefault() ?? "none";
+    }
+}
 internal record JobInfo(string Id, string State, string Answer, string Error, string? Reasoning = null);
 internal sealed record ChatTurn(
     [property: JsonPropertyName("role")] string Role,
     [property: JsonPropertyName("content")] string Content);
 internal class ServiceError(string message) : Exception(message) { }
+internal sealed class AuthRequired(string message) : ServiceError(message) { }
 
 internal sealed class Backend : IDisposable
 {
@@ -25,11 +37,18 @@ internal sealed class Backend : IDisposable
     private Process? child;
     private Uri? origin;
     private volatile bool disposed;
+    private volatile bool authLost;
+
+    /// <summary>True once a request came back 401: the account token no longer matches the backend.</summary>
+    internal bool AuthLost => authLost;
+
+    /// <summary>The account behind the current token, shown in the sidebar.</summary>
+    internal string? Username { get; private set; }
 
     /// <summary>Raised on a worker thread when the backend process exits unexpectedly.</summary>
     public event Action? Exited;
 
-    public async Task<Status> StartAsync(CancellationToken ct)
+    public async Task<AuthState> StartAsync(CancellationToken ct)
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir != null && !File.Exists(Path.Combine(dir.FullName, "backend", "__main__.py")))
@@ -61,7 +80,11 @@ internal sealed class Backend : IDisposable
                 http.DefaultRequestHeaders.Remove("X-FinEdu-Session");
                 http.DefaultRequestHeaders.Add("X-FinEdu-Session",
                     hello.RootElement.GetProperty("session").GetString());
-                return await Send<Status>(HttpMethod.Get, "status", null, startup.Token);
+                // A restarted backend mints new tokens, so the previous account token is void.
+                http.DefaultRequestHeaders.Remove("X-FinEdu-Auth");
+                authLost = false;
+                Username = null;
+                return await Send<AuthState>(HttpMethod.Get, "auth/state", null, startup.Token);
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
@@ -91,36 +114,66 @@ internal sealed class Backend : IDisposable
         (await Send<ModelList>(HttpMethod.Get, "models", null, ct)).Models;
     public Task<JobInfo> Poll(string id, CancellationToken ct) => Send<JobInfo>(HttpMethod.Get, $"jobs/{id}", null, ct);
     public Task<JobInfo> Cancel(string id, CancellationToken ct) => Send<JobInfo>(HttpMethod.Delete, $"jobs/{id}", null, ct);
-    public Task<Status> Forget(CancellationToken ct) => Send<Status>(HttpMethod.Delete, "credential", null, ct);
+    public Task<Status> Status(CancellationToken ct) => Send<Status>(HttpMethod.Get, "status", null, ct);
+    public Task<AuthState> AuthState(CancellationToken ct) => Send<AuthState>(HttpMethod.Get, "auth/state", null, ct);
+    public Task<AuthState> Setup(SecureString password, CancellationToken ct) => Authenticate("auth/setup", password, ct);
+    public Task<AuthState> Login(SecureString password, CancellationToken ct) => Authenticate("auth/login", password, ct);
 
-    public async Task<Status> Configure(SecureString secret, bool remember, CancellationToken ct)
+    private async Task<AuthState> Authenticate(string path, SecureString password, CancellationToken ct)
     {
-        // Avoid PasswordBox.Password and immutable managed strings for the API key.
-        var bytes = new byte[secret.Length];
-        byte[] envelope;
-        try
-        {
-            var ptr = Marshal.SecureStringToGlobalAllocUnicode(secret);
-            try
-            {
-                for (int i = 0; i < bytes.Length; i++)
-                {
-                    short c = Marshal.ReadInt16(ptr, 2 * i);
-                    if (c is < 33 or > 126) throw new ServiceError("密钥不能包含空格或非英文字符。");
-                    bytes[i] = (byte)c;
-                }
-            }
-            finally { Marshal.ZeroFreeGlobalAllocUnicode(ptr); }
-            envelope = ProtectedData.Protect(bytes, null, DataProtectionScope.CurrentUser);
-        }
-        finally { CryptographicOperations.ZeroMemory(bytes); }
-        return await Send<Status>(HttpMethod.Put, $"credential?remember={remember}", new ByteArrayContent(envelope), ct);
+        var session = await Send<AuthSession>(HttpMethod.Post, path, new ByteArrayContent(Protect(password)), ct);
+        http.DefaultRequestHeaders.Remove("X-FinEdu-Auth");
+        http.DefaultRequestHeaders.Add("X-FinEdu-Auth", session.Token);
+        authLost = false;
+        Username = session.Username;
+        return new AuthState(true, true, false);
+    }
+
+    public async Task Logout(CancellationToken ct)
+    {
+        await Send<LoggedOut>(HttpMethod.Delete, "auth/logout", null, ct);
+        http.DefaultRequestHeaders.Remove("X-FinEdu-Auth");
+        Username = null;
+    }
+
+    /// <summary>Copies the UTF-16 code units out of a SecureString; the caller wipes the array.</summary>
+    private static byte[] ToBytes(SecureString secret)
+    {
+        var bytes = new byte[secret.Length * 2];
+        var ptr = Marshal.SecureStringToGlobalAllocUnicode(secret);
+        try { for (int i = 0; i < bytes.Length; i++) bytes[i] = Marshal.ReadByte(ptr, i); }
+        finally { Marshal.ZeroFreeGlobalAllocUnicode(ptr); }
+        return bytes;
+    }
+
+    /// <summary>Wraps a secret with DPAPI (CurrentUser) so it never crosses the loopback socket in the clear.</summary>
+    private static byte[] Protect(SecureString secret)
+    {
+        var plain = ToBytes(secret);
+        try { return ProtectedData.Protect(plain, null, DataProtectionScope.CurrentUser); }
+        finally { CryptographicOperations.ZeroMemory(plain); }
+    }
+
+    internal static bool SameSecret(SecureString left, SecureString right)
+    {
+        if (left.Length != right.Length) return false;
+        var a = ToBytes(left);
+        var b = ToBytes(right);
+        try { return CryptographicOperations.FixedTimeEquals(a, b); }
+        finally { CryptographicOperations.ZeroMemory(a); CryptographicOperations.ZeroMemory(b); }
     }
 
     private async Task<T> Send<T>(HttpMethod method, string path, HttpContent? body, CancellationToken ct) where T : class
     {
+        if (origin == null) throw new ServiceError("本地服务尚未启动。");
         using var request = new HttpRequestMessage(method, new Uri(origin!, path)) { Content = body };
         using var response = await http.SendAsync(request, ct).ConfigureAwait(false);
+        // A wrong password on /auth/login is an ordinary 401; anywhere else it means the token is gone.
+        if (response.StatusCode == HttpStatusCode.Unauthorized && path != "auth/login")
+        {
+            authLost = true;
+            throw new AuthRequired("登录已失效，请点击左下角账户重新登录。");
+        }
         if (!response.IsSuccessStatusCode)
         {
             var message = $"本地服务错误（{(int)response.StatusCode}）。";
@@ -139,6 +192,7 @@ internal sealed class Backend : IDisposable
     }
 
     private sealed record ModelList(ModelInfo[] Models);
+    private sealed record LoggedOut(bool Authenticated);
 
     private void StopChild(int graceMs)
     {
@@ -156,6 +210,17 @@ internal sealed class Backend : IDisposable
         }
         catch { }
         process.Dispose();
+    }
+
+    /// <summary>Stops the child and forgets the session; the next StartAsync negotiates a new one.</summary>
+    public void Stop()
+    {
+        http.DefaultRequestHeaders.Remove("X-FinEdu-Auth");
+        http.DefaultRequestHeaders.Remove("X-FinEdu-Session");
+        origin = null;
+        authLost = false;
+        Username = null;
+        StopChild(1500);
     }
 
     public void Dispose()
