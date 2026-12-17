@@ -91,11 +91,31 @@
                         </Border>
                     </StackPanel>
                 </StackPanel>
-                <Button x:Name="NewTaskButton" Click="NewTask" Margin="0,28,0,26" Background="#96E6CC" BorderThickness="0" Padding="0,11" FontWeight="SemiBold" AutomationProperties.Name="新建任务" ToolTip="新建任务">
+                <Button x:Name="NewTaskButton" Click="NewTask" Margin="0,28,0,10" Background="#96E6CC" BorderThickness="0" Padding="0,11" FontWeight="SemiBold" AutomationProperties.Name="新建任务" ToolTip="新建任务">
                     <Grid>
                         <TextBlock x:Name="NewTaskText" Text="＋   新建任务" VerticalAlignment="Center"/>
                         <TextBlock x:Name="NewTaskGlyph" Text="＋" FontSize="20" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/>
                     </Grid>
+                </Button>
+                <Button x:Name="SharingButton" Click="ShowSharing" Height="40" Padding="0" Margin="0,0,0,16"
+                        AutomationProperties.Name="共享平台" ToolTip="共享平台 · 文档与技能" Foreground="White">
+                    <Button.Style>
+                        <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+                            <Setter Property="Background" Value="#21474E"/>
+                            <Setter Property="BorderBrush" Value="#315860"/>
+                            <Style.Triggers>
+                                <DataTrigger Binding="{Binding IsVisible, ElementName=Sharing}" Value="True">
+                                    <Setter Property="Background" Value="#285B5B"/>
+                                    <Setter Property="BorderBrush" Value="#65B9AB"/>
+                                </DataTrigger>
+                            </Style.Triggers>
+                        </Style>
+                    </Button.Style>
+                    <StackPanel Orientation="Horizontal">
+                        <Path Stroke="#96E6CC" StrokeThickness="1.6" VerticalAlignment="Center"
+                              Data="M7,8 L14,4 M7,10 L14,14 M7,9 A3,3 0 1 1 1,9 A3,3 0 1 1 7,9 M19,3 A3,3 0 1 1 13,3 A3,3 0 1 1 19,3 M19,15 A3,3 0 1 1 13,15 A3,3 0 1 1 19,15"/>
+                        <TextBlock x:Name="SharingLabel" Text="共享平台" Margin="9,0,0,0" FontWeight="SemiBold"/>
+                    </StackPanel>
                 </Button>
                 <Button x:Name="StudyButton" Click="ShowStudy" Background="#21474E" BorderThickness="0" Foreground="White"
                         Visibility="Collapsed" Padding="0" Margin="0,0,0,18" AutomationProperties.Name="最近状态" ToolTip="学生工作区 · 最近状态">
@@ -109,6 +129,8 @@
                               Stroke="#96E6CC" StrokeThickness="2" StrokeLineJoin="Round"/>
                     </Grid>
                 </Button>
+                <Button x:Name="StudyNotice" Click="ReadReminder" Visibility="Collapsed" Background="#21474E"
+                        Foreground="#96E6CC" BorderThickness="0" FontSize="13" Padding="0,8" Margin="0,0,0,12"/>
                 <DockPanel x:Name="HistoryHeader" Margin="3,0,3,12">
                     <TextBlock Text="会话记录" Foreground="#BCD1D2" FontSize="13" ToolTip="右键会话可重命名、复制或删除"/>
                     <TextBlock x:Name="Counter" Foreground="#96E6CC" HorizontalAlignment="Right" FontSize="12"/>
@@ -218,7 +240,7 @@
             <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
-                <RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
             <!-- Title and archive entry share one centerline: both children are centered in the
                  same row, so the button can never sit lower or higher than the title text. -->
@@ -234,6 +256,10 @@
                         WindowChrome.IsHitTestVisibleInChrome="True"
                         ToolTip="查看学习方法论、学习者画像、周计划、进度、错题本与周报"
                         AutomationProperties.Name="学习档案" AutomationProperties.AutomationId="StudyArchiveButton"/>
+                <Button x:Name="ApproveArchive" Click="ReviewArchive" Padding="10,6" FontSize="13"
+                        Margin="8,0,0,0" Visibility="Collapsed" VerticalAlignment="Center"
+                        Foreground="#90520B" Background="#FFF5DF" BorderBrush="#EAD1A7"
+                        WindowChrome.IsHitTestVisibleInChrome="True"/>
             </StackPanel>
             <UniformGrid x:Name="Modes" Grid.Row="1" Grid.ColumnSpan="2" Rows="1" Margin="0,0,-9,16">
                 <RadioButton x:Name="TutorMode" Style="{StaticResource Mode}" Tag="&#xE8BD;" Content="备课讨论" Checked="ModeChanged" SizeChanged="ModesResized"/>
@@ -249,6 +275,47 @@
                     <TranslateTransform x:Name="AccentOffset"/>
                 </Border.RenderTransform>
             </Border>
+            <StackPanel Grid.Row="4" Grid.ColumnSpan="2">
+                <Border x:Name="PermissionCard" Visibility="Collapsed" Margin="0,12,0,0"
+                        CornerRadius="16" Background="White" BorderBrush="#B7D8D2" BorderThickness="1" Padding="18,14">
+                    <StackPanel>
+                        <DockPanel>
+                            <Border DockPanel.Dock="Left" Width="32" Height="32" CornerRadius="10"
+                                    Background="#E3F5F0" Margin="0,0,12,0" VerticalAlignment="Top">
+                                <Path Stroke="{StaticResource Teal}" StrokeThickness="1.6" StrokeLineJoin="Round"
+                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                                      HorizontalAlignment="Center" VerticalAlignment="Center"
+                                      Data="M9,1 L17,4 V9 Q17,15 9,19 Q1,15 1,9 V4 Z M5.5,9.5 L8,12 L12.5,7.5"/>
+                            </Border>
+                            <Button x:Name="DeferArchive" DockPanel.Dock="Right" Content="稍后处理" Click="DeferReview"
+                                    Style="{StaticResource ChatAction}" VerticalAlignment="Top" ToolTip="收起草案，保留待确认状态 (Esc)"/>
+                            <StackPanel>
+                                <TextBlock x:Name="PermissionTitle" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap"
+                                           AutomationProperties.LiveSetting="Polite"/>
+                                <TextBlock x:Name="PermissionDetail" Foreground="{StaticResource Muted}" FontSize="13"
+                                           Margin="0,4,0,0" TextWrapping="Wrap" LineHeight="20"/>
+                            </StackPanel>
+                        </DockPanel>
+                        <Border x:Name="DraftSurface" CornerRadius="9" Background="#F4F8F7" Padding="12,9,5,9" Margin="0,12,0,0">
+                            <TextBox x:Name="DraftPreview" AutomationProperties.Name="待写入的学习档案全文"
+                                     TextWrapping="Wrap" IsReadOnly="True" MaxHeight="160" VerticalScrollBarVisibility="Auto"
+                                     Background="Transparent" BorderThickness="0" Foreground="{StaticResource Ink}"
+                                     TextBlock.LineHeight="21" Padding="0"/>
+                        </Border>
+                        <DockPanel Margin="0,12,0,0">
+                            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" Margin="12,0,0,0">
+                                <Button x:Name="StudyDecline" Click="DeclinePermission" MinWidth="88" Padding="14,7"/>
+                                <Button x:Name="StudyAccept" Click="AcceptPermission" Style="{StaticResource Primary}"
+                                        MinWidth="98" Padding="14,7" Margin="8,0,0,0"/>
+                            </StackPanel>
+                            <TextBlock x:Name="PermissionNote" FontSize="12" Foreground="{StaticResource Muted}"
+                                       VerticalAlignment="Center" TextWrapping="Wrap"/>
+                        </DockPanel>
+                    </StackPanel>
+                </Border>
+                <TextBlock x:Name="PermissionResult" Visibility="Collapsed" Margin="6,10,6,0" FontSize="13"
+                           TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+            </StackPanel>
             <Border x:Name="Composer" Grid.ColumnSpan="2">
                 <Border.Style>
                     <Style TargetType="Border" BasedOn="{StaticResource Panel}">
@@ -256,14 +323,14 @@
                         <Setter Property="Margin" Value="0,0,0,16"/>
                         <Style.Triggers>
                             <DataTrigger Binding="{Binding IsChecked, ElementName=TutorMode}" Value="True">
-                                <Setter Property="Grid.Row" Value="4"/>
+                                <Setter Property="Grid.Row" Value="5"/>
                                 <Setter Property="CornerRadius" Value="20"/>
                                 <Setter Property="Margin" Value="0,12,0,0"/>
                                 <Setter Property="Padding" Value="12,14,12,11"/>
                                 <Setter Property="BorderBrush" Value="#C8DBD9"/>
                             </DataTrigger>
                             <DataTrigger Binding="{Binding IsChecked, ElementName=CoachMode}" Value="True">
-                                <Setter Property="Grid.Row" Value="4"/>
+                                <Setter Property="Grid.Row" Value="5"/>
                                 <Setter Property="CornerRadius" Value="20"/>
                                 <Setter Property="Margin" Value="0,12,0,0"/>
                                 <Setter Property="Padding" Value="12,14,12,11"/>
@@ -328,6 +395,15 @@
                                     <MenuItem Header="新建对话" Click="NewTask"/>
                                 </ContextMenu>
                             </Button.ContextMenu>
+                        </Button>
+                        <Button x:Name="PermissionPill" DockPanel.Dock="Left" Visibility="Collapsed" Click="TogglePermissions"
+                                Padding="9,5" Margin="0,0,10,0" FontSize="12.5" VerticalAlignment="Center"
+                                Background="#F4F8F8" Foreground="{StaticResource Teal}">
+                            <StackPanel Orientation="Horizontal">
+                                <TextBlock x:Name="PermissionGlyph" FontFamily="Segoe MDL2 Assets" VerticalAlignment="Center"/>
+                                <TextBlock x:Name="PermissionLabel" Margin="6,0" FontWeight="SemiBold"/>
+                                <TextBlock Text="&#xE70D;" FontFamily="Segoe MDL2 Assets" FontSize="10" VerticalAlignment="Center"/>
+                            </StackPanel>
                         </Button>
                         <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                             <local:ModelMenu x:Name="ModelSelector" Margin="0,0,10,0" VerticalAlignment="Center"/>
@@ -560,11 +636,15 @@
                 </Grid>
             </Border>
             <local:WorkflowSidebar x:Name="Workflow" Grid.Row="3" Grid.Column="1" Margin="14,0,0,0" Visibility="Collapsed"/>
-            <TextBlock Grid.Row="5" Grid.ColumnSpan="2" Text="内容由 AI 生成，请核对关键知识点。提交前请移除学生姓名、联系方式等个人信息。" Foreground="{StaticResource Muted}" Margin="0,12,0,0" FontSize="12" TextWrapping="Wrap" TextAlignment="Center"/>
+            <local:CoachPermissions x:Name="PermissionMenu" Grid.Row="3" Grid.RowSpan="3" Grid.ColumnSpan="2"
+                                    Margin="50,0,0,52" VerticalAlignment="Bottom" HorizontalAlignment="Left"
+                                    Visibility="Collapsed"/>
+            <TextBlock Grid.Row="6" Grid.ColumnSpan="2" Text="内容由 AI 生成，请核对关键知识点。提交前请移除学生姓名、联系方式等个人信息。" Foreground="{StaticResource Muted}" Margin="0,12,0,0" FontSize="12" TextWrapping="Wrap" TextAlignment="Center"/>
         </Grid>
         <local:CaptionButtons Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Top"/>
         <local:StudentWorkspace x:Name="Study" Grid.Column="1" Margin="30,22,30,20" Visibility="Collapsed"/>
         <local:StudyArchiveView x:Name="Archive" Grid.Column="1" Margin="30,22,30,20" Visibility="Collapsed"/>
+        <local:SharingView x:Name="Sharing" Grid.Column="1" Margin="30,22,30,20" Visibility="Collapsed"/>
         <Button x:Name="SidebarToggle" Grid.Column="1" HorizontalAlignment="Left" VerticalAlignment="Center"
                 Width="16" Height="104" Click="ToggleSidebar" Background="#D6D6D6"
                 BorderThickness="0" Padding="0" Focusable="False" ToolTip="收起侧栏" AutomationProperties.Name="收起侧栏">

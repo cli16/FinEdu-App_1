@@ -62,6 +62,14 @@ internal sealed class Entry(Mode mode, string prompt, string? owner) : INotifyPr
     public JobInfo Info => info;
     public WorkflowStep[]? LastWorkflow { get; private set; }
     public bool AutoDelegate { get; set; }
+    public CoachAccess Access { get; set; }
+    public bool AutoWriteThisTurn { get; set; }
+    public bool DraftDeferred { get; set; }
+    public bool DecidingDraft { get; set; }
+    public bool AutomaticSave { get; set; }
+    public string? DraftResult { get; set; }
+    public bool DraftError { get; set; }
+    public void ClearDrafts() => info = info with { Drafts = null };
     public bool Active => info.State is "sending" or "queued" or "running";
     public string Label => info.State switch
     {
@@ -81,6 +89,8 @@ internal sealed class Entry(Mode mode, string prompt, string? owner) : INotifyPr
     /// <summary>Starts a new turn in an existing tutor conversation (the entry was completed).</summary>
     public void BeginTurn()
     {
+        DraftDeferred = DraftError = false;
+        DraftResult = null;
         info = new("", "sending", "", "");
         PropertyChanged?.Invoke(this, new(nameof(Label)));
     }
@@ -126,6 +136,9 @@ public partial class MainWindow : Window
     private string? activeAccount;
     private Mode mode = Options[0];
     private Entry? Selected => History.SelectedItem as Entry;
+    private StudyReminders? reminders;
+    private readonly DispatcherTimer reminderTimer = new() { Interval = TimeSpan.FromSeconds(20) };
+
     private bool LessonDiscussion => teacher && mode.Code == "tutor";
     /// <summary>教师备课讨论与学生学习教练都是多轮对话模式。</summary>
     private bool Conversational => mode.Code is "tutor" or "coach";
@@ -140,14 +153,32 @@ public partial class MainWindow : Window
         this.service = service;
         this.status = status;
         InitializeComponent();
+        PermissionMenu.Changed += SetPermissions;
+        PermissionMenu.Dismissed += ClosePermissions;
+        Deactivated += (_, _) => ClosePermissions();
+        PreviewMouseDown += (_, _) =>
+        {
+            if (!PermissionMenu.IsMouseOver && !PermissionPill.IsMouseOver) ClosePermissions();
+        };
+        TaskArea.SizeChanged += ResizeDraft;
+        Composer.SizeChanged += ResizeDraft;
+        TaskArea.IsVisibleChanged += (_, _) =>
+        {
+            if (!TaskArea.IsVisible) { ClosePermissions(); CancelSend(); }
+        };
         ApplyMeta();
         FitToWorkArea();
         History.ItemsSource = entries;
         Study.PreviewChanged += text => StudyPreview.Text = text;
         Study.Back += ShowTasks;
         Archive.Back += ShowTasks;
+        Sharing.Back += ShowTasks;
+        Archive.ReminderChanged += SetReminders;
+        reminderTimer.Tick += (_, _) => RefreshReminder();
+        reminderTimer.Start();
         ModelSelector.DelegationChanged += enabled =>
         {
+            CancelSend();
             if (WorkflowAvailable && Selected is { } entry && entry.Mode == mode && entry.Owner == activeAccount)
                 entry.AutoDelegate = enabled;
             if (!enabled) Workflow.Visibility = Visibility.Collapsed;
@@ -156,7 +187,7 @@ public partial class MainWindow : Window
         ModelSelector.WorkflowRequested += () => Workflow.Visibility = Visibility.Visible;
         Workflow.StopRequested += StopJob;
         History.PreviewMouseLeftButtonDown += (_, _) => ShowTasks();
-        foreach (var button in new[] { NewTaskButton, Account, Settings })
+        foreach (var button in new[] { NewTaskButton, SharingButton, Account, Settings })
         {
             button.RenderTransform = new TranslateTransform();
             button.MouseEnter += SidebarButtonHover;
@@ -309,8 +340,11 @@ public partial class MainWindow : Window
         {
             if (lifetime.IsCancellationRequested || status == null) return;
             status = null;
+            ResetPermissions();
             Study.Connect(null, lifetime.Token);
             StudyButton.Visibility = Visibility.Collapsed;
+            reminders = null;
+            RefreshReminder();
             ShowTasks();
             SetAccountState("未登录");
             ClearModels("本地服务已断开，点击「设置」重试或重启应用。");
@@ -332,9 +366,18 @@ public partial class MainWindow : Window
 
     private bool CanShow(Mode option) => option.StudentOnly ? !teacher : (teacher || !option.TeacherOnly);
 
+    private void ShowSharing(object sender, RoutedEventArgs e)
+    {
+        if (Sharing.IsVisible) { ShowTasks(); return; }
+        Archive.Close();
+        Archive.Visibility = Study.Visibility = TaskArea.Visibility = Visibility.Collapsed;
+        Sharing.Open(service, lifetime.Token);
+    }
+
     private void ShowStudy(object sender, RoutedEventArgs e)
     {
         if (service.Username != "student") return;
+        Sharing.Close();
         Archive.Close();
         Archive.Visibility = Visibility.Collapsed;
         TaskArea.Visibility = Visibility.Collapsed;
@@ -344,6 +387,7 @@ public partial class MainWindow : Window
 
     private void ShowTasks()
     {
+        Sharing.Close();
         Archive.Close();
         Archive.Visibility = Visibility.Collapsed;
         Study.Visibility = Visibility.Collapsed;
@@ -355,6 +399,7 @@ public partial class MainWindow : Window
         teacher = service.Username == "teacher";
         if (activeAccount != service.Username)
         {
+            ResetPermissions();
             History.SelectedItem = null;
             ModelSelector.SetDelegation(false);
             Workflow.Visibility = Visibility.Collapsed;
@@ -363,6 +408,13 @@ public partial class MainWindow : Window
         activeAccount = service.Username;
         ShowTasks();
         StudyButton.Visibility = activeAccount == "student" ? Visibility.Visible : Visibility.Collapsed;
+        reminders = null;
+        if (activeAccount == "student")
+        {
+            try { reminders = StudyReminders.Load(DateTime.Now); }
+            catch (Exception) { MessageBox.Show(this, "无法读取学习提醒设置，请检查本机数据目录。"); }
+        }
+        RefreshReminder();
         Study.Connect(activeAccount == "student" ? service : null, lifetime.Token);
         if (!CanShow(mode))
         {
@@ -459,6 +511,7 @@ public partial class MainWindow : Window
 
     private void SetModelState(string notice, bool isError, bool busy, bool canRefresh)
     {
+        CancelSend();
         modelNotice = notice;
         modelNoticeIsError = isError;
         modelBusy = busy;
@@ -497,6 +550,8 @@ public partial class MainWindow : Window
 
     private async void OpenAccount(object sender, RoutedEventArgs e)
     {
+        if (Sharing.IsVisible) ShowTasks();
+        CancelSend();
         if (status == null || service.AuthLost)
         {
             if (!await ReconnectAsync() || status == null) return;
@@ -522,6 +577,7 @@ public partial class MainWindow : Window
     {
         if (status == null || service.AuthLost)
         {
+            if (Sharing.IsVisible) ShowTasks();
             if (!await ReconnectAsync() || status == null) return;
             await ShowStatusAsync();
             return;
@@ -562,6 +618,7 @@ public partial class MainWindow : Window
 
     private void LayoutSidebar(double progress)
     {
+        RefreshReminder();
         double Lerp(double start, double end) => start + (end - start) * progress;
         SidebarColumn.Width = new GridLength(Lerp(SidebarCollapsedWidth, SidebarExpandedWidth));
         SidebarGlyphFlip.ScaleX = Lerp(-1, 1);
@@ -569,7 +626,9 @@ public partial class MainWindow : Window
         HeaderStack.Margin = new Thickness(inset, 26, inset, 0);
         BrandRow.Margin = new Thickness(Lerp(3, 0), 0, 0, 0);
         SidebarFooter.Margin = new Thickness(inset, 20, inset, Lerp(16, 24));
-        NewTaskButton.Margin = new Thickness(0, Lerp(18, 28), 0, Lerp(0, 26));
+        NewTaskButton.Margin = new Thickness(0, Lerp(18, 28), 0, Lerp(18, 10));
+        SharingButton.Height = Lerp(44, 40);
+        SharingButton.Margin = new Thickness(0, 0, 0, Lerp(18, 16));
         NewTaskButton.Height = Lerp(44, newTaskHeight);
         Account.Height = Lerp(44, accountHeight);
         Settings.Height = Lerp(44, settingsHeight);
@@ -588,6 +647,8 @@ public partial class MainWindow : Window
         NewTaskText.Visibility = SettingsText.Visibility = text > 0 ? Visibility.Visible : Visibility.Collapsed;
         NewTaskGlyph.Visibility = SettingsGlyph.Visibility = icon > 0 ? Visibility.Visible : Visibility.Collapsed;
         StudyDetails.Visibility = NewTaskText.Visibility;
+        SharingLabel.Visibility = NewTaskText.Visibility;
+        SharingLabel.Opacity = text;
         StudyDetails.Opacity = text;
         StudyGlyph.Visibility = NewTaskGlyph.Visibility;
         StudyGlyph.Opacity = icon;
@@ -616,6 +677,8 @@ public partial class MainWindow : Window
         mode = Options[index];
         if (previous != index)
         {
+            ClosePermissions();
+            newChatAccess = CoachAccess.Ask;
             Workflow.Visibility = Visibility.Collapsed;
             ModelSelector.SetDelegation(Selected?.Mode == mode && Selected.AutoDelegate);
         }
@@ -659,6 +722,8 @@ public partial class MainWindow : Window
 
     private void NewTask(object sender, RoutedEventArgs e)
     {
+        ClosePermissions();
+        newChatAccess = CoachAccess.Ask;
         ShowTasks();
         History.SelectedItem = null;
         ModelSelector.SetDelegation(false);
@@ -689,17 +754,85 @@ public partial class MainWindow : Window
     private void StudyArchiveClick(object sender, RoutedEventArgs e)
     {
         if (activeAccount != "student" || service.Username != "student") return;
+        Sharing.Close();
         try
         {
             TaskArea.Visibility = Visibility.Collapsed;
             Study.Visibility = Visibility.Collapsed;
             Archive.Visibility = Visibility.Visible;
+            Archive.SetReminder(reminders?.Enabled == true);
             Archive.Open(service, lifetime.Token);
         }
         catch (Exception ex)
         {
             MessageBox.Show(this, $"无法打开学习档案：{ex.Message}", "打开失败", MessageBoxButton.OK, MessageBoxImage.Warning);
         }
+    }
+
+    private void SetReminders(bool enabled)
+    {
+        var yesterday = DateOnly.FromDateTime(DateTime.Now).AddDays(-1);
+        var updated = new StudyReminders(enabled, yesterday, yesterday);
+        try
+        {
+            updated.Save();
+            reminders = updated;
+            RefreshReminder();
+        }
+        catch (Exception)
+        {
+            Archive.SetReminder(reminders?.Enabled == true);
+            MessageBox.Show(this, "无法保存学习提醒设置，请检查本机数据目录。");
+        }
+    }
+
+    private void RefreshReminder()
+    {
+        var due = reminders?.Due(DateTime.Now) ?? default;
+        var visible = activeAccount == "student" && service.Username == "student" && due != default;
+        StudyNotice.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        var label = due.Weekly != default ? (due.Daily != default ? "本周周报 · 复习提醒" : "本周周报") : "复习提醒";
+        StudyNotice.Content = sidebarCollapsed ? "通知" : label + "    ↗";
+        StudyNotice.ToolTip = label;
+    }
+
+    private async void ReadReminder(object sender, RoutedEventArgs e)
+    {
+        if (activeAccount != "student" || service.Username != "student" || reminders is not { } state) return;
+        var due = state.Due(DateTime.Now);
+        if (due == default) return;
+        StudyNotice.IsEnabled = false;
+        try
+        {
+            var data = await service.StudyArchive(lifetime.Token);
+            if (!ReferenceEquals(state, reminders) || service.Username != "student" || lifetime.IsCancellationRequested) return;
+            bool weekly = due.Weekly != default;
+            var title = weekly ? StudyReminders.Week(due.Weekly) + " 学习周报" : $"{due.Daily:MM/dd} 复习提醒";
+            var body = weekly ? StudyReminders.Weekly(data, due.Weekly) : StudyReminders.Review(data, due.Daily);
+            var action = StudyReviewDialog.Ask(this, title, "内容来自本机学习档案。点击「去讨论」仅填入问题，不会自动发送。",
+                body, "去讨论", "标为已读");
+            if (action == null) return;
+            var updated = weekly ? state with { WeeklyRead = due.Weekly } : state with { DailyRead = due.Daily };
+            updated.Save();
+            reminders = updated;
+            RefreshReminder();
+            if (action.Value)
+            {
+                if (Prompt.Text.Length > 0 && MessageBox.Show(this, "替换当前未发送的输入内容吗？", "学习提醒",
+                    MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+                NewTask(sender, e);
+                CoachMode.IsChecked = true;
+                Prompt.Text = weekly ? $"【周复盘】请结合 {StudyReminders.Week(due.Weekly)} 的记录，和我讨论下周如何改进。"
+                    : $"【主动回忆】请带我复习截至 {due.Daily:yyyy-MM-dd} 到期的错题，先不要给答案。";
+                Prompt.Focus();
+            }
+        }
+        catch (Exception)
+        {
+            if (!lifetime.IsCancellationRequested && service.Username == "student")
+                MessageBox.Show(this, "无法读取档案或更新已读状态，请检查本机服务与数据目录。");
+        }
+        finally { StudyNotice.IsEnabled = true; }
     }
 
     private void OpenChatActions(object sender, RoutedEventArgs e)
@@ -750,12 +883,18 @@ public partial class MainWindow : Window
 
     private void RefreshInput()
     {
+        if (pendingSend != null && !MatchesSend(pendingSend))
+        {
+            pendingSend = null;
+            RenderPermission();
+        }
         Hint.Visibility = Prompt.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         LengthLabel.Text = Conversational
             ? $"{Prompt.Text.Length} / 8000     Ctrl + Enter 发送"
             : $"{Prompt.Text.Length} / 8000        按下 Ctrl + Enter 进行提交";
-        Run.IsEnabled = CanShow(mode) && status?.Configured == true && selectedModel != null &&
-            !string.IsNullOrWhiteSpace(Prompt.Text) && Prompt.Text.Length <= 8000 && !FollowingActive;
+        Run.IsEnabled = pendingSend == null && CanShow(mode) && status?.Configured == true && selectedModel != null &&
+            !string.IsNullOrWhiteSpace(Prompt.Text) && Prompt.Text.Length <= 8000 && !FollowingActive &&
+            Selected?.Info.Drafts is not { Length: > 0 };
     }
 
     private void Shortcut(object sender, KeyEventArgs e)
@@ -765,7 +904,9 @@ public partial class MainWindow : Window
         if (Run.IsEnabled) Submit(sender, e);
     }
 
-    private async void Submit(object sender, RoutedEventArgs e)
+    private void Submit(object sender, RoutedEventArgs e) => StartSubmission();
+
+    private async void StartSubmission(SendRequest? consent = null)
     {
         if (status?.Configured != true || !Run.IsEnabled || selectedModel is not { } model) return;
         if (Conversational && Selected is { IsConversation: true, Active: true }) return;
@@ -776,6 +917,21 @@ public partial class MainWindow : Window
 
         ChatTurn[] history = followUp ? BuildHistory(Selected!) : [];
         bool workflow = WorkflowAvailable && ModelSelector.Delegating;
+        bool coach = mode.Code == "coach";
+        if (coach)
+        {
+            if (service.Username != "student" || activeAccount != "student") return;
+            if (consent == null && !Access.HasFlag(CoachAccess.Send))
+            {
+                pendingSend = new(Selected, Prompt.Text, model, effort, workflow, history.Length);
+                RefreshInput();
+                RenderPermission();
+                StudyDecline.Focus();
+                return;
+            }
+            if (consent != null && !MatchesSend(consent)) return;
+        }
+        else if (consent != null) return;
         Entry entry;
         if (followUp)
         {
@@ -783,7 +939,7 @@ public partial class MainWindow : Window
         }
         else
         {
-            entry = new Entry(mode, promptText, activeAccount) { AutoDelegate = workflow };
+            entry = new Entry(mode, promptText, activeAccount) { AutoDelegate = workflow, Access = Access };
             entries.Insert(0, entry);
             if (entries.Count > MaxEntries) entries.Remove(entries.Last(x => !x.Active));
             History.SelectedItem = entry;
@@ -792,6 +948,7 @@ public partial class MainWindow : Window
 
         if (entry.IsConversation)
         {
+            entry.AutoWriteThisTurn = coach && entry.Access.HasFlag(CoachAccess.Write);
             if (followUp) entry.BeginTurn();
             var userMessage = followUp || entry.Messages.Count == 0
                 ? new ChatMessage("user", promptText)
@@ -810,7 +967,7 @@ public partial class MainWindow : Window
         var ct = lifetime.Token;
         try
         {
-            var submitted = await service.Submit(entry.Mode.Code, promptText, model.Id, effort, ct, history, workflow);
+            var submitted = await service.Submit(entry.Mode.Code, promptText, model.Id, effort, ct, history, workflow, coach);
             ApplyUpdate(entry, submitted);
             var failures = 0;
             while (entry.Active && !entry.Dropped && entry.Info.Id == submitted.Id)
@@ -904,11 +1061,17 @@ public partial class MainWindow : Window
                 RefreshInput();
             }
         }
+        if (wasActive && entry.Info is { State: "completed", Drafts.Length: > 0 } && entry.AutoWriteThisTurn &&
+            entry.Owner == "student" && entry.Mode.Code == "coach" && service.Username == "student")
+            SaveDecision(entry, true, automatic: true);
         Render();
     }
 
     private void SelectJob(object sender, SelectionChangedEventArgs e)
     {
+        ClosePermissions();
+        newChatAccess = CoachAccess.Ask;
+        CancelSend();
         ModelSelector.SetDelegation(Selected?.AutoDelegate == true);
         Workflow.Visibility = Visibility.Collapsed;
         if (Selected is { } item)
@@ -952,6 +1115,7 @@ public partial class MainWindow : Window
     private void Render()
     {
         var item = Selected;
+        RenderPermission();
         RefreshWorkflow();
         NoHistory.Visibility = History.HasItems ? Visibility.Collapsed : Visibility.Visible;
         var count = entries.Count(x => x.Active && x.Owner == activeAccount && CanShow(x.Mode));
@@ -1242,6 +1406,8 @@ public partial class MainWindow : Window
 
     private void OnClosed(object? sender, EventArgs e)
     {
+        Sharing.Close();
+        reminderTimer.Stop();
         lifetime.Cancel();
         service.Dispose();
         lifetime.Dispose();

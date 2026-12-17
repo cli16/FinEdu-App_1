@@ -86,7 +86,7 @@
                             <TextBlock Text="AI 自动记录" FontSize="11" FontWeight="SemiBold" Foreground="{StaticResource Teal}"/>
                         </Border>
                         <TextBlock x:Name="MemoryHint" AutomationProperties.AutomationId="MemoryHint"
-                                   Text="学习记忆由 AI 在答疑与练习中自动记录；可删除不想保留的条目，勿填写个人信息。"
+                                   Text="学习记忆来自练习生成与作业点评，可逐条删除。学习教练使用独立的学习档案。"
                                    Style="{StaticResource Small}" Foreground="#3F5B63" VerticalAlignment="Center"/>
                     </DockPanel>
                 </Border>
@@ -94,7 +94,7 @@
                     <ScrollViewer x:Name="MemoryScroll" MaxHeight="150" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                         <ItemsControl x:Name="MemoryList" AutomationProperties.Name="学习记忆列表"/>
                     </ScrollViewer>
-                    <TextBlock x:Name="MemoryEmpty" Text="还没有学习记忆；在答疑或练习中，AI 会把值得记住的偏好、目标与薄弱点自动记在这里。"
+                    <TextBlock x:Name="MemoryEmpty" Text="还没有学习记忆。练习中的学习偏好和作业点评发现的薄弱点会记录在这里。"
                                Foreground="{StaticResource Muted}" FontSize="12" TextWrapping="Wrap" Margin="2,3,2,2" Visibility="Collapsed"/>
                 </Grid>
             </Grid>
