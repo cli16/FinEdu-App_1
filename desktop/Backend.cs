@@ -13,7 +13,7 @@ namespace FinEduApp;
 
 internal record Status(bool Configured, bool LoadError, bool Stored);
 internal record AuthState(bool Initialized, bool Authenticated, bool LoadError, string[]? Accounts = null);
-internal record AuthSession(string Token, string Username);
+internal record AuthSession(string Token, string Username, string? Profile);
 internal record ModelInfo(string Id, string Name, string[] Levels, string? DefaultLevel, int? Limit, int? ContextWindow)
 {
     public string ResolveEffort(string? preferred = null)
@@ -76,6 +76,11 @@ internal sealed partial class Backend : IDisposable
 
     /// <summary>The account behind the current token, shown in the sidebar.</summary>
     internal string? Username { get; private set; }
+    internal bool IsStudent => Username is not null and not "teacher";
+    internal static string DataRoot => Path.Combine(
+        Environment.GetEnvironmentVariable("LOCALAPPDATA") ?? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "FinEduApp");
+    internal string AccountRoot { get; private set; } = DataRoot;
 
     /// <summary>Raised on a worker thread when the backend process exits unexpectedly.</summary>
     public event Action? Exited;
@@ -116,6 +121,7 @@ internal sealed partial class Backend : IDisposable
                 http.DefaultRequestHeaders.Remove("X-FinEdu-Auth");
                 authLost = false;
                 Username = null;
+                AccountRoot = DataRoot;
                 return await Send<AuthState>(HttpMethod.Get, "auth/state", null, startup.Token);
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
@@ -165,14 +171,32 @@ internal sealed partial class Backend : IDisposable
     public Task<AuthState> Login(string username, SecureString password, CancellationToken ct) =>
         Authenticate("auth/login?username=" + Uri.EscapeDataString(username), password, ct);
 
+    public Task Register(string username, string email, SecureString password, CancellationToken ct) =>
+        Send<RegistrationResult>(HttpMethod.Post, "auth/register", new ByteArrayContent(
+            JsonSerializer.SerializeToUtf8Bytes(new { username, email, password = Convert.ToBase64String(Protect(password)) }))
+            { Headers = { ContentType = new("application/json") } }, ct);
+
     private async Task<AuthState> Authenticate(string path, SecureString password, CancellationToken ct)
     {
-        var session = await Send<AuthSession>(HttpMethod.Post, path, new ByteArrayContent(Protect(password)), ct);
-        http.DefaultRequestHeaders.Remove("X-FinEdu-Auth");
-        http.DefaultRequestHeaders.Add("X-FinEdu-Auth", session.Token);
-        authLost = false;
-        Username = session.Username;
-        return new AuthState(true, true, false);
+        var envelope = Protect(password);
+        try
+        {
+            var session = await Send<AuthSession>(HttpMethod.Post, path, new ByteArrayContent(envelope), ct);
+            var root = DataRoot;
+            if (session.Username is not ("teacher" or "student"))
+            {
+                if (session.Profile is not { Length: 32 } profile || !profile.All(char.IsAsciiHexDigit))
+                    throw new ServiceError("本地服务返回的账户目录无效。");
+                root = Path.Combine(root, "profiles", profile);
+            }
+            http.DefaultRequestHeaders.Remove("X-FinEdu-Auth");
+            http.DefaultRequestHeaders.Add("X-FinEdu-Auth", session.Token);
+            authLost = false;
+            AccountRoot = root;
+            Username = session.Username;
+            return new AuthState(true, true, false);
+        }
+        finally { CryptographicOperations.ZeroMemory(envelope); }
     }
 
     public async Task Logout(CancellationToken ct)
@@ -180,6 +204,7 @@ internal sealed partial class Backend : IDisposable
         await Send<LoggedOut>(HttpMethod.Delete, "auth/logout", null, ct);
         http.DefaultRequestHeaders.Remove("X-FinEdu-Auth");
         Username = null;
+        AccountRoot = DataRoot;
     }
 
     /// <summary>Copies the UTF-16 code units out of a SecureString; the caller wipes the array.</summary>
@@ -200,7 +225,7 @@ internal sealed partial class Backend : IDisposable
         finally { CryptographicOperations.ZeroMemory(plain); }
     }
 
-    internal static bool SameSecret(SecureString left, SecureString right)
+    internal static bool PasswordsMatch(SecureString left, SecureString right)
     {
         if (left.Length != right.Length) return false;
         var a = ToBytes(left);
@@ -218,7 +243,9 @@ internal sealed partial class Backend : IDisposable
         if (response.StatusCode == HttpStatusCode.Unauthorized
             && !path.StartsWith("auth/login", StringComparison.Ordinal))
         {
-            authLost = true;
+            if (request.Headers.TryGetValues("X-FinEdu-Auth", out var sent) &&
+                http.DefaultRequestHeaders.TryGetValues("X-FinEdu-Auth", out var active) && sent.SequenceEqual(active))
+                authLost = true;
             throw new AuthRequired("登录已失效，请点击左下角账户重新登录。");
         }
         if (!response.IsSuccessStatusCode)
@@ -239,6 +266,7 @@ internal sealed partial class Backend : IDisposable
     }
 
     private sealed record ModelList(ModelInfo[] Models);
+    private sealed record RegistrationResult(string Username);
     private sealed record LoggedOut(bool Authenticated);
 
     private void StopChild(int graceMs)
@@ -267,6 +295,7 @@ internal sealed partial class Backend : IDisposable
         origin = null;
         authLost = false;
         Username = null;
+        AccountRoot = DataRoot;
         StopChild(1500);
     }
 

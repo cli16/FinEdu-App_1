@@ -134,15 +134,19 @@ public partial class MainWindow : Window
     private Status? status;
     private bool teacher;
     private string? activeAccount;
+    // The login dialog can replace the backend token before the main view has rebound.
+    private bool AccountCurrent => activeAccount != null && activeAccount == service.Username && !service.AuthLost;
+    private bool ActiveStudent => AccountCurrent && service.IsStudent;
+    private bool Owns(Entry entry) => AccountCurrent && entry.Owner == activeAccount;
     private Mode mode = Options[0];
-    private Entry? Selected => History.SelectedItem as Entry;
+    private Entry? Selected => History.SelectedItem is Entry entry && entry.Owner == activeAccount ? entry : null;
     private StudyReminders? reminders;
     private readonly DispatcherTimer reminderTimer = new() { Interval = TimeSpan.FromSeconds(20) };
 
     private bool LessonDiscussion => teacher && mode.Code == "tutor";
     /// <summary>教师备课讨论与学生学习教练都是多轮对话模式。</summary>
     private bool Conversational => mode.Code is "tutor" or "coach";
-    private bool WorkflowAvailable => activeAccount != null && CanShow(mode) &&
+    private bool WorkflowAvailable => AccountCurrent && CanShow(mode) &&
         (Conversational || mode.Code == "lesson");
     /// <summary>True when the composer is asking a follow-up inside the selected conversation.</summary>
     private bool Following => Conversational && Selected is { IsConversation: true };
@@ -288,8 +292,12 @@ public partial class MainWindow : Window
 
     private async Task<bool> ReconnectAsync()
     {
-        if (service.AuthLost) SetAccountState("登录已失效");
-        Account.IsEnabled = false;
+        if (service.AuthLost)
+        {
+            ClearAccount();
+            SetAccountState("登录已失效");
+        }
+        Account.IsEnabled = Settings.IsEnabled = false;
         try
         {
             // A fresh backend needs a new process session; a live one only needs the account again.
@@ -299,7 +307,7 @@ public partial class MainWindow : Window
             {
                 service.Stop();
                 status = null;
-                throw new ServiceError("账户数据不可用，请检查本地账户文件。");
+                throw new ServiceError("账户数据不可用，请检查本地账户数据库。");
             }
             if (!auth.Authenticated)
             {
@@ -315,7 +323,9 @@ public partial class MainWindow : Window
                 }
             }
             ApplyAccountModes();
-            status = await service.Status(lifetime.Token);
+            var next = await service.Status(lifetime.Token);
+            if (!AccountCurrent || lifetime.IsCancellationRequested) return false;
+            status = next;
             return true;
         }
         catch (Exception ex) when (!lifetime.IsCancellationRequested)
@@ -340,21 +350,29 @@ public partial class MainWindow : Window
         {
             if (lifetime.IsCancellationRequested || status == null) return;
             status = null;
-            ResetPermissions();
-            Study.Connect(null, lifetime.Token);
-            StudyButton.Visibility = Visibility.Collapsed;
-            reminders = null;
-            RefreshReminder();
-            ShowTasks();
+            ClearAccount();
             SetAccountState("未登录");
-            ClearModels("本地服务已断开，点击「设置」重试或重启应用。");
             Account.IsEnabled = true;
             Settings.IsEnabled = true;
             KeyState.Text = "本地服务已断开，点击「设置」重试或重启应用。";
-            foreach (var entry in entries.Where(x => x.Active).ToList())
-                ApplyUpdate(entry, new("", "failed", "", "本地服务已断开，请重启应用。"));
-            RefreshInput();
         });
+    }
+
+    private void ClearAccount()
+    {
+        activeAccount = null;
+        ResetAccountView();
+        History.Items.Refresh();
+        Study.Connect(null, lifetime.Token);
+        StudyButton.Visibility = Visibility.Collapsed;
+        reminders = null;
+        RefreshReminder();
+        ShowTasks();
+        foreach (var entry in entries.Where(x => x.Active).ToList())
+            ApplyUpdate(entry, new("", "failed", "", "登录或本地服务已断开，请重新登录。"));
+        UpdateComposer();
+        Render();
+        RefreshInput();
     }
 
     /// <summary>Shows the signed-in account as a built-in user avatar plus the account name.</summary>
@@ -368,6 +386,7 @@ public partial class MainWindow : Window
 
     private void ShowSharing(object sender, RoutedEventArgs e)
     {
+        if (!AccountCurrent) return;
         if (Sharing.IsVisible) { ShowTasks(); return; }
         Archive.Close();
         Archive.Visibility = Study.Visibility = TaskArea.Visibility = Visibility.Collapsed;
@@ -376,7 +395,7 @@ public partial class MainWindow : Window
 
     private void ShowStudy(object sender, RoutedEventArgs e)
     {
-        if (service.Username != "student") return;
+        if (!ActiveStudent) return;
         Sharing.Close();
         Archive.Close();
         Archive.Visibility = Visibility.Collapsed;
@@ -394,28 +413,41 @@ public partial class MainWindow : Window
         TaskArea.Visibility = Visibility.Visible;
     }
 
+    private void ResetAccountView()
+    {
+        ResetPermissions();
+        History.SelectedItem = null;
+        menuEntry = null;
+        ModelSelector.SetDelegation(false);
+        Workflow.Visibility = Visibility.Collapsed;
+        // Clear the undo stack as well: Ctrl+Z must not reveal the previous account's prompt.
+        var undoLimit = Prompt.UndoLimit;
+        Prompt.UndoLimit = 0;
+        Prompt.Clear();
+        Prompt.UndoLimit = undoLimit;
+        ClearModels(activeAccount == null ? "请重新登录。" : "正在检查账户配置…");
+    }
+
     private void ApplyAccountModes()
     {
         teacher = service.Username == "teacher";
         if (activeAccount != service.Username)
         {
-            ResetPermissions();
-            History.SelectedItem = null;
-            ModelSelector.SetDelegation(false);
-            Workflow.Visibility = Visibility.Collapsed;
-            Prompt.Clear();
+            activeAccount = service.Username;
+            ResetAccountView();
         }
-        activeAccount = service.Username;
         ShowTasks();
-        StudyButton.Visibility = activeAccount == "student" ? Visibility.Visible : Visibility.Collapsed;
+        History.Items.Filter = item => item is Entry row && row.Owner == activeAccount && CanShow(row.Mode);
+        StudyButton.Visibility = ActiveStudent ? Visibility.Visible : Visibility.Collapsed;
+        Study.Connect(ActiveStudent ? service : null, lifetime.Token);
+        StudyNotice.IsEnabled = true;
         reminders = null;
-        if (activeAccount == "student")
+        if (ActiveStudent)
         {
-            try { reminders = StudyReminders.Load(DateTime.Now); }
+            try { reminders = StudyReminders.Load(DateTime.Now, service.AccountRoot); }
             catch (Exception) { MessageBox.Show(this, "无法读取学习提醒设置，请检查本机数据目录。"); }
         }
         RefreshReminder();
-        Study.Connect(activeAccount == "student" ? service : null, lifetime.Token);
         if (!CanShow(mode))
         {
             (teacher ? TutorMode : CoachMode).IsChecked = true;
@@ -432,7 +464,6 @@ public partial class MainWindow : Window
             button.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
         }
         menuEntry = null;
-        History.Items.Filter = item => item is Entry row && row.Owner == activeAccount && CanShow(row.Mode);
         UpdateComposer();
         Render();
     }
@@ -558,19 +589,31 @@ public partial class MainWindow : Window
             await ShowStatusAsync();
             return;
         }
-        // A live session can switch between the two demo accounts; canceling keeps the current one.
+        // Canceling the sign-in dialog keeps the current session.
         try
         {
             var dialog = new LoginWindow(service, lifetime.Token, this, service.Username);
             if (dialog.ShowDialog() != true) return;
-            ApplyAccountModes();
-            status = await service.Status(lifetime.Token);
+            Account.IsEnabled = Settings.IsEnabled = false;
+            try
+            {
+                status = new Status(false, false, false);
+                ApplyAccountModes();
+                if (activeAccount is not { } name) return;
+                SetAccountState(name, $"已登录：{name}");
+                KeyState.Text = "正在检查账户配置…";
+                var next = await service.Status(lifetime.Token);
+                if (activeAccount != name || !AccountCurrent || lifetime.IsCancellationRequested) return;
+                status = next;
+            }
+            finally { Account.IsEnabled = Settings.IsEnabled = true; }
             await ShowStatusAsync();
         }
         catch (Exception ex) when (!lifetime.IsCancellationRequested)
         {
             KeyState.Text = ex is ServiceError ? ex.Message : "切换账户失败，请重试。";
         }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested) { }
     }
 
     private async void OpenSettings(object sender, RoutedEventArgs e)
@@ -753,7 +796,7 @@ public partial class MainWindow : Window
 
     private void StudyArchiveClick(object sender, RoutedEventArgs e)
     {
-        if (activeAccount != "student" || service.Username != "student") return;
+        if (!ActiveStudent) return;
         Sharing.Close();
         try
         {
@@ -771,11 +814,12 @@ public partial class MainWindow : Window
 
     private void SetReminders(bool enabled)
     {
+        if (!ActiveStudent) return;
         var yesterday = DateOnly.FromDateTime(DateTime.Now).AddDays(-1);
         var updated = new StudyReminders(enabled, yesterday, yesterday);
         try
         {
-            updated.Save();
+            updated.Save(service.AccountRoot);
             reminders = updated;
             RefreshReminder();
         }
@@ -789,7 +833,7 @@ public partial class MainWindow : Window
     private void RefreshReminder()
     {
         var due = reminders?.Due(DateTime.Now) ?? default;
-        var visible = activeAccount == "student" && service.Username == "student" && due != default;
+        var visible = ActiveStudent && due != default;
         StudyNotice.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
         var label = due.Weekly != default ? (due.Daily != default ? "本周周报 · 复习提醒" : "本周周报") : "复习提醒";
         StudyNotice.Content = sidebarCollapsed ? "通知" : label + "    ↗";
@@ -798,22 +842,23 @@ public partial class MainWindow : Window
 
     private async void ReadReminder(object sender, RoutedEventArgs e)
     {
-        if (activeAccount != "student" || service.Username != "student" || reminders is not { } state) return;
+        if (!ActiveStudent || reminders is not { } state) return;
+        var accountRoot = service.AccountRoot;
         var due = state.Due(DateTime.Now);
         if (due == default) return;
         StudyNotice.IsEnabled = false;
         try
         {
             var data = await service.StudyArchive(lifetime.Token);
-            if (!ReferenceEquals(state, reminders) || service.Username != "student" || lifetime.IsCancellationRequested) return;
+            if (!ReferenceEquals(state, reminders) || !ActiveStudent || lifetime.IsCancellationRequested) return;
             bool weekly = due.Weekly != default;
             var title = weekly ? StudyReminders.Week(due.Weekly) + " 学习周报" : $"{due.Daily:MM/dd} 复习提醒";
             var body = weekly ? StudyReminders.Weekly(data, due.Weekly) : StudyReminders.Review(data, due.Daily);
             var action = StudyReviewDialog.Ask(this, title, "内容来自本机学习档案。点击「去讨论」仅填入问题，不会自动发送。",
                 body, "去讨论", "标为已读");
-            if (action == null) return;
+            if (action == null || !ReferenceEquals(state, reminders) || !ActiveStudent) return;
             var updated = weekly ? state with { WeeklyRead = due.Weekly } : state with { DailyRead = due.Daily };
-            updated.Save();
+            updated.Save(accountRoot);
             reminders = updated;
             RefreshReminder();
             if (action.Value)
@@ -829,10 +874,10 @@ public partial class MainWindow : Window
         }
         catch (Exception)
         {
-            if (!lifetime.IsCancellationRequested && service.Username == "student")
+            if (!lifetime.IsCancellationRequested && ActiveStudent && ReferenceEquals(state, reminders))
                 MessageBox.Show(this, "无法读取档案或更新已读状态，请检查本机服务与数据目录。");
         }
-        finally { StudyNotice.IsEnabled = true; }
+        finally { if (ActiveStudent && service.AccountRoot == accountRoot) StudyNotice.IsEnabled = true; }
     }
 
     private void OpenChatActions(object sender, RoutedEventArgs e)
@@ -866,9 +911,9 @@ public partial class MainWindow : Window
         CoachExamples.Visibility = coach ? Visibility.Visible : Visibility.Collapsed;
         ChatWelcomeTitle.Visibility = coach ? Visibility.Collapsed : Visibility.Visible;
         CoachWelcomeTitle.Visibility = CoachWelcomeSub.Visibility = coach ? Visibility.Visible : Visibility.Collapsed;
-        StudyArchiveButton.Visibility = coach && activeAccount == "student" ? Visibility.Visible : Visibility.Collapsed;
+        StudyArchiveButton.Visibility = coach && ActiveStudent ? Visibility.Visible : Visibility.Collapsed;
         Question.Text = Following ? "你想继续追问什么？" : LessonDiscussion ? "想讨论哪节课？" : mode.Question;
-        if (activeAccount == "student" && mode.Code == "review")
+        if (ActiveStudent && mode.Code == "review")
             Question.Text = "贴入原题和作答 · 每 5 次成绩自动调用 AI 评价";
         Hint.Text = coach
             ? (Following ? "继续追问…" : "直接提问、粘贴作答，或说说你的学习目标…")
@@ -892,7 +937,7 @@ public partial class MainWindow : Window
         LengthLabel.Text = Conversational
             ? $"{Prompt.Text.Length} / 8000     Ctrl + Enter 发送"
             : $"{Prompt.Text.Length} / 8000        按下 Ctrl + Enter 进行提交";
-        Run.IsEnabled = pendingSend == null && CanShow(mode) && status?.Configured == true && selectedModel != null &&
+        Run.IsEnabled = AccountCurrent && pendingSend == null && CanShow(mode) && status?.Configured == true && selectedModel != null &&
             !string.IsNullOrWhiteSpace(Prompt.Text) && Prompt.Text.Length <= 8000 && !FollowingActive &&
             Selected?.Info.Drafts is not { Length: > 0 };
     }
@@ -908,22 +953,22 @@ public partial class MainWindow : Window
 
     private async void StartSubmission(SendRequest? consent = null)
     {
-        if (status?.Configured != true || !Run.IsEnabled || selectedModel is not { } model) return;
+        if (!AccountCurrent || status?.Configured != true || !Run.IsEnabled || selectedModel is not { } model) return;
         if (Conversational && Selected is { IsConversation: true, Active: true }) return;
         var effort = selectedEffort;
         var promptText = Prompt.Text.Trim();
         var followUp = Conversational && Selected is { IsConversation: true, Active: false };
-        if (entries.Count(x => x.Active) >= MaxActiveTasks) { MessageBox.Show(this, "队列已满，请稍后再提交。"); return; }
+        if (entries.Count(x => x.Active && x.Owner == activeAccount) >= MaxActiveTasks) { MessageBox.Show(this, "队列已满，请稍后再提交。"); return; }
 
         ChatTurn[] history = followUp ? BuildHistory(Selected!) : [];
         bool workflow = WorkflowAvailable && ModelSelector.Delegating;
         bool coach = mode.Code == "coach";
         if (coach)
         {
-            if (service.Username != "student" || activeAccount != "student") return;
+            if (!ActiveStudent) return;
             if (consent == null && !Access.HasFlag(CoachAccess.Send))
             {
-                pendingSend = new(Selected, Prompt.Text, model, effort, workflow, history.Length);
+                pendingSend = new(activeAccount, Selected, Prompt.Text, model, effort, workflow, history.Length);
                 RefreshInput();
                 RenderPermission();
                 StudyDecline.Focus();
@@ -941,7 +986,8 @@ public partial class MainWindow : Window
         {
             entry = new Entry(mode, promptText, activeAccount) { AutoDelegate = workflow, Access = Access };
             entries.Insert(0, entry);
-            if (entries.Count > MaxEntries) entries.Remove(entries.Last(x => !x.Active));
+            if (entries.Count(x => x.Owner == activeAccount) > MaxEntries)
+                entries.Remove(entries.Last(x => x.Owner == activeAccount && !x.Active));
             History.SelectedItem = entry;
             History.ScrollIntoView(entry);
         }
@@ -974,17 +1020,19 @@ public partial class MainWindow : Window
             {
                 await Task.Delay(750, ct);
                 if (!entry.Active || entry.Dropped || entry.Info.Id != submitted.Id) break;
-                if (entry.Owner != service.Username) continue;
+                if (!Owns(entry)) continue;
                 try
                 {
                     var snapshot = await service.Poll(submitted.Id, ct);
                     if (entry.Info.Id != submitted.Id) break;
+                    if (!Owns(entry)) continue;
                     ApplyUpdate(entry, snapshot);
                     failures = 0;
                 }
                 catch (Exception ex) when (!ct.IsCancellationRequested && entry.Active)
                 {
                     if (entry.Info.Id != submitted.Id) break;
+                    if (!Owns(entry)) continue;
                     if (++failures < 3) continue;
                     // Stop polling a job we can no longer observe; tell the backend to free its slot.
                     try { await service.Cancel(submitted.Id, ct); } catch { }
@@ -993,7 +1041,7 @@ public partial class MainWindow : Window
                     break;
                 }
             }
-            if (entry.Dropped && entry.Active && entry.Info.Id == submitted.Id)
+            if (entry.Dropped && entry.Active && entry.Info.Id == submitted.Id && Owns(entry))
             {
                 try { await service.Cancel(entry.Info.Id, ct); } catch { }
             }
@@ -1027,7 +1075,7 @@ public partial class MainWindow : Window
                 _ => $"{running.Length} 个子代理并行中 · 已完成 {done} / {steps.Length} 步"
             };
         }
-        if (wasActive && entry.Owner == "student" && entry.Mode.Code == "review" && entry.Info.State == "completed")
+        if (wasActive && ActiveStudent && Owns(entry) && entry.Mode.Code == "review" && entry.Info.State == "completed")
             Study.Refresh(reloadMemories: true);
         if (entry.Dropped) return;
         if (entry.Mode.Code == "quiz" && !entry.IsConversation) EnsureDelivery(entry);
@@ -1061,8 +1109,10 @@ public partial class MainWindow : Window
                 RefreshInput();
             }
         }
+        // A late submit/cancel can finish an old conversation, but must never act on the new account.
+        if (!Owns(entry)) return;
         if (wasActive && entry.Info is { State: "completed", Drafts.Length: > 0 } && entry.AutoWriteThisTurn &&
-            entry.Owner == "student" && entry.Mode.Code == "coach" && service.Username == "student")
+            ActiveStudent && entry.Mode.Code == "coach")
             SaveDecision(entry, true, automatic: true);
         Render();
     }
@@ -1077,6 +1127,7 @@ public partial class MainWindow : Window
         if (Selected is { } item)
         {
             ShowTasks();
+            EnsureDelivery(item);
             ((RadioButton)Modes.Children[Array.IndexOf(Options, item.Mode)]).IsChecked = true;
             if (item.LastWorkflow != null && WorkflowAvailable) Workflow.Open();
             // Single-task entries load their prompt for editing; a conversation's composer is
@@ -1174,14 +1225,14 @@ public partial class MainWindow : Window
 
     private async void StopJob(object sender, RoutedEventArgs e)
     {
-        if (Selected is not { Active: true } item) return;
+        if (Selected is not { Active: true } item || !Owns(item)) return;
         var id = item.Info.Id;
         try
         {
             var result = await service.Cancel(id, lifetime.Token);
             if (item.Info.Id == id) ApplyUpdate(item, result);
         }
-        catch (Exception) { if (!lifetime.IsCancellationRequested) MessageBox.Show(this, "未能确认取消，请重试。"); }
+        catch (Exception) { if (!lifetime.IsCancellationRequested && Owns(item)) MessageBox.Show(this, "未能确认取消，请重试。"); }
     }
 
     private void CopyAnswer(object sender, RoutedEventArgs e)
@@ -1192,7 +1243,8 @@ public partial class MainWindow : Window
 
     private void CopyMessage(object sender, RoutedEventArgs e)
     {
-        if (sender is Button { DataContext: ChatMessage { Role: "assistant", State: "normal" } message })
+        if (sender is Button { DataContext: ChatMessage { Role: "assistant", State: "normal" } message } &&
+            Selected?.Messages.Contains(message) == true)
             CopyText(message.Text);
     }
 
@@ -1209,11 +1261,11 @@ public partial class MainWindow : Window
 
     private void EnsureDelivery(Entry entry)
     {
-        if (entry.Delivery != null || entry.IsConversation || entry.Mode.Code != "quiz" || entry.Dropped) return;
+        if (!Owns(entry) || entry.Delivery != null || entry.IsConversation || entry.Mode.Code != "quiz" || entry.Dropped) return;
         if (entry.Info.State != "completed" || string.IsNullOrWhiteSpace(entry.Info.Answer)) return;
         try
         {
-            entry.Delivery = DeliveryBuilder.Build(entry.Prompt, entry.Info.Answer, entry.Info.Id);
+            entry.Delivery = DeliveryBuilder.Build(entry.Prompt, entry.Info.Answer, entry.Info.Id, service.AccountRoot);
         }
         catch (Exception ex)
         {
@@ -1223,7 +1275,7 @@ public partial class MainWindow : Window
 
     private void OpenDeliveryFile(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button { Tag: DeliveryFile file }) return;
+        if (sender is not Button { Tag: DeliveryFile file } || Selected?.Delivery?.Files.Contains(file) != true) return;
         try
         {
             if (file.InApp) new DocumentWindow(file.Path) { Owner = this }.ShowDialog();
@@ -1280,7 +1332,7 @@ public partial class MainWindow : Window
 
     private void MenuRename(object sender, RoutedEventArgs e)
     {
-        if ((menuEntry ?? Selected) is not { } entry) return;
+        if ((menuEntry ?? Selected) is not { } entry || !Owns(entry)) return;
         menuEntry = null;
         var dialog = new RenameWindow(Shorten(entry.Title, 80)) { Owner = this };
         if (dialog.ShowDialog() != true) return;
@@ -1290,7 +1342,7 @@ public partial class MainWindow : Window
 
     private void MenuCopy(object sender, RoutedEventArgs e)
     {
-        if ((menuEntry ?? Selected) is not { } entry) return;
+        if ((menuEntry ?? Selected) is not { } entry || !Owns(entry)) return;
         menuEntry = null;
         var text = entry.IsConversation ? BuildTranscript(entry) : BuildSingleTranscript(entry);
         if (text.Length == 0) return;
@@ -1300,7 +1352,7 @@ public partial class MainWindow : Window
 
     private async void MenuDelete(object sender, RoutedEventArgs e)
     {
-        if ((menuEntry ?? Selected) is not { } entry) return;
+        if ((menuEntry ?? Selected) is not { } entry || !Owns(entry)) return;
         menuEntry = null;
         var question = entry.Active
             ? $"「{Shorten(entry.Title, 24)}」仍在进行中，删除将取消它。\n\n确定删除吗？"
@@ -1312,7 +1364,7 @@ public partial class MainWindow : Window
     private async void MenuClearAll(object sender, RoutedEventArgs e)
     {
         menuEntry = null;
-        var visible = History.Items.Cast<Entry>().ToList();
+        var visible = History.Items.Cast<Entry>().Where(Owns).ToList();
         if (visible.Count == 0) return;
         var question = visible.Any(x => x.Active)
             ? "清空全部会话与任务记录？进行中的任务将被取消。"
@@ -1320,13 +1372,15 @@ public partial class MainWindow : Window
         if (MessageBox.Show(this, question, "确认清空", MessageBoxButton.YesNo) != MessageBoxResult.Yes) return;
         foreach (var entry in visible)
         {
+            if (!Owns(entry)) return;
             entry.Dropped = true;
-            if (entry.Active)
+            if (entry.Active && entry.Info.Id.Length > 0)
             {
                 try { entry.Update(await service.Cancel(entry.Info.Id, lifetime.Token)); } catch { }
             }
             entries.Remove(entry);
         }
+        if (!Owns(visible[0])) return;
         History.SelectedItem = null;
         UpdateComposer();
         Render();
@@ -1334,14 +1388,15 @@ public partial class MainWindow : Window
 
     private async Task DropEntryAsync(Entry entry)
     {
+        if (!Owns(entry)) return;
         entry.Dropped = true;
-        if (entry.Active)
+        if (entry.Active && entry.Info.Id.Length > 0)
         {
             try { entry.Update(await service.Cancel(entry.Info.Id, lifetime.Token)); } catch { }
         }
         var index = History.Items.IndexOf(entry);
         entries.Remove(entry);
-        if (index < 0) return;
+        if (index < 0 || !Owns(entry)) return;
         if (History.SelectedItem == null && History.HasItems)
             History.SelectedIndex = Math.Min(index, History.Items.Count - 1);
         UpdateComposer();

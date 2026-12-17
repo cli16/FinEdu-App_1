@@ -26,6 +26,9 @@ public partial class StudentWorkspace : UserControl
     private static readonly SolidColorBrush MemoryCardBrush = Tint(0xF8, 0xFB, 0xFC);
 
     private Backend? service;
+    private string? owner;
+    // A single Backend instance is reused across sign-ins. Bind reads and deletes to this connection's user.
+    private bool Current => service is { IsStudent: true, AuthLost: false } && owner == service.Username;
     private CancellationToken token;
     private int session, request, pageEnd, selected, memoryRequest;
     private CancellationTokenSource? memoryLoad;
@@ -46,6 +49,7 @@ public partial class StudentWorkspace : UserControl
         memoryLoad?.Dispose();
         memoryLoad = null;
         service = backend;
+        owner = backend?.Username;
         token = ct;
         pageEnd = selected = 0;
         rounds = [];
@@ -70,7 +74,7 @@ public partial class StudentWorkspace : UserControl
 
     internal async void Refresh(int end = 0, bool reloadMemories = false)
     {
-        if (service is not { } api) return;
+        if (!Current || service is not { } api) return;
         var id = ++request;
         var ct = token;
         // Polling only watches the report job; reload memories only when the caller knows they changed.
@@ -80,7 +84,7 @@ public partial class StudentWorkspace : UserControl
             do
             {
                 var data = await api.Workspace(end, ct);
-                if (id != request || ct.IsCancellationRequested) return;
+                if (id != request || ct.IsCancellationRequested || !Current) return;
                 if (pageEnd != end || rounds.LastOrDefault()?.Number != data.Rounds.LastOrDefault()?.Number)
                 {
                     rounds = data.Rounds;
@@ -108,7 +112,7 @@ public partial class StudentWorkspace : UserControl
                     $"已记录 {data.Total} 次 · {ReportState.Text}");
                 if (!data.Generating) return;
                 await Task.Delay(1500, ct);
-            } while (id == request);
+            } while (id == request && Current);
         }
         catch (Exception ex) when (id == request && !ct.IsCancellationRequested)
         {
@@ -170,7 +174,7 @@ public partial class StudentWorkspace : UserControl
             dot.Content = group;
             AutomationProperties.SetAutomationId(dot, $"Grade_{row.Number}");
             AutomationProperties.SetName(dot, label);
-            dot.Click += (_, _) => SelectRound(row);
+            dot.Click += (_, _) => { if (Current && rounds.Any(r => ReferenceEquals(r, row))) SelectRound(row); };
             Place(dot, x - 26, y - 27);
             Place(new TextBlock { Text = $"第{row.Number}次", FontSize = 11, Foreground = active ? teal : muted,
                 Width = 54, TextAlignment = TextAlignment.Center }, x - 27, 142);
@@ -202,7 +206,7 @@ public partial class StudentWorkspace : UserControl
         try
         {
             var data = await api.Memories(ct);
-            if (version != session || id != memoryRequest || ct.IsCancellationRequested) return;
+            if (version != session || id != memoryRequest || ct.IsCancellationRequested || !Current) return;
             ApplyMemories(data);
             SetMemoryStatus(memories.Length == 0 ? MemoryEmptyHint : MemoryLoadedHint);
         }
@@ -224,13 +228,13 @@ public partial class StudentWorkspace : UserControl
     /// <summary>Re-reads the memory list after a delete. Keeps the current status text when it succeeds.</summary>
     private async Task ReloadMemoriesAsync(int version)
     {
-        if (service is not { } api) return;
+        if (version != session || !Current || service is not { } api) return;
         var id = ++memoryRequest;
         var ct = BeginMemoryRequest();
         try
         {
             var data = await api.Memories(ct);
-            if (version != session || id != memoryRequest || ct.IsCancellationRequested) return;
+            if (version != session || id != memoryRequest || ct.IsCancellationRequested || !Current) return;
             ApplyMemories(data);
         }
         catch (Exception) when (version == session && id == memoryRequest && !ct.IsCancellationRequested)
@@ -362,7 +366,7 @@ public partial class StudentWorkspace : UserControl
             var remove = new Button
             {
                 Content = "删除", FontSize = 12, Padding = new Thickness(10, 4, 10, 4), Margin = new Thickness(12, 0, 0, 0),
-                VerticalAlignment = VerticalAlignment.Top, Tag = memory.Id, ToolTip = "删除这条学习记忆",
+                VerticalAlignment = VerticalAlignment.Top, Tag = memory, ToolTip = "删除这条学习记忆",
             };
             AutomationProperties.SetAutomationId(remove, $"MemoryDelete_{memory.Id}");
             AutomationProperties.SetName(remove, DeleteName(memory.Content));
@@ -380,14 +384,15 @@ public partial class StudentWorkspace : UserControl
 
     private async void DeleteMemory(object sender, RoutedEventArgs e)
     {
-        if (service is not { } api || busy) return;
-        if (sender is not Button { Tag: string id } || string.IsNullOrEmpty(id)) return;
+        if (service is not { } api || busy || !Current) return;
+        if (sender is not Button { Tag: MemoryEntry memory } || string.IsNullOrEmpty(memory.Id) ||
+            !memories.Any(item => ReferenceEquals(item, memory))) return;
         var version = session;
         busy = true;
         try
         {
-            await api.DeleteMemory(id, token);
-            if (version != session) return;
+            await api.DeleteMemory(memory.Id, token);
+            if (version != session || !Current) return;
             SetMemoryStatus(MemoryDeletedHint);
             await ReloadMemoriesAsync(version);
         }

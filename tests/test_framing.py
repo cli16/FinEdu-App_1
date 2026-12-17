@@ -46,7 +46,7 @@ class FramingTests(unittest.TestCase):
     def setUpClass(cls):
         cls.folder = tempfile.TemporaryDirectory()
         app = create_app('test-session', EmptyVault(),
-                         accounts=AccountStore(Path(cls.folder.name) / 'account.json'))
+                         accounts=AccountStore(Path(cls.folder.name) / 'account.sqlite3'))
         config = uvicorn.Config(app, host='127.0.0.1', port=0, log_level='critical',
                                 access_log=False, ws='none', proxy_headers=False)
         cls.server = uvicorn.Server(config)

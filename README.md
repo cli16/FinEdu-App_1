@@ -38,6 +38,10 @@ FinEdu 是一款 Windows 桌面应用。学生可以围绕同一个问题连续�
 | `teacher` | `teacher` | 备课讨论、备课设计、练习生成、作业点评 |
 | `student` | `student` | 学习教练、练习生成、作业点评 |
 
+上表是首次安装时写入本机 SQLite 数据库的演示账户。每次登录时，后端按账户名查询数据库并校验密码，不缓存账户表，也不会在验证失败时改用默认密码。
+
+登录页也可以切换到「注册」：填写用户名、邮箱、密码和确认密码即可创建本机账户。注册不会自动登录；返回登录页后用用户名和密码登录。邮箱仅用于账户唯一性校验，不会在登录响应中回显。新账户拥有独立的学生工作区、学习档案、提醒和密钥封装目录，数据不会与演示账户混用。
+
 每次启动都要登录，验证成功后才打开主窗口。密码错误可以在原页重试；本地服务启动失败时可点击「重新连接」。取消或关闭启动登录页会退出应用。进入主窗口后，点击左下角头像可以切换账户，取消切换则保留当前账户。
 
 学生界面将三个入口等宽排列，侧栏另有「最近状态」。切换账户时清空当前输入，按账户显示本次运行中的会话；从教师专属模式切到学生时进入「学习教练」。学习工作区与学习档案仅允许学生账户访问，查询和取消任务也校验所属账户；教师提交学习教练任务会被拒绝（403）。
@@ -222,9 +226,9 @@ try {
 
 | 文件 | 用途 |
 | --- | --- |
-| `account.json` | 首次运行自动创建，保存两个演示账户的名称、随机盐和 PBKDF2-HMAC-SHA256 口令哈希。旧版单 `admin` 账户文件会自动迁移。 |
+| `account.sqlite3` | 本机账户数据库，保存账户名、算法、迭代次数、随机盐和 PBKDF2-HMAC-SHA256 口令哈希，不保存明文密码。仅在数据库不存在时读取旧版 `account.json`：双账户原样导入，单 `admin` 版改为创建两个演示账户。原文件保留，数据库存在后不再读取它。 |
 | `secret.dpapi` | 保存一份加密的 DeepSeek 密钥。使用 Windows 当前用户的 DPAPI 和由登录口令、账户盐派生的附加数据保护。旧版 `key.dpapi` 不再读取。 |
-| `workspaces\student\learning.sqlite3` | 学习工作区。成绩详情、评价和每条学习记忆内容分别由 Windows DPAPI 结合学生账户盐保护，轮次编号、记忆时间等索引未加密；旧版 500 字学习记忆首次打开时迁移为一条「笔记」（旧记录保留但不再读取）；AI 自动记录的记忆（来源「模型记忆」）与作业点评自动薄弱点（来源「作业点评」）也保存在此。重建账户文件或更换 Windows 用户可能导致内容无法读取。 |
+| `workspaces\student\learning.sqlite3` | 学习工作区。成绩详情、评价和每条学习记忆内容分别由 Windows DPAPI 结合学生账户盐保护，轮次编号、记忆时间等索引未加密；旧版 500 字学习记忆首次打开时迁移为一条「笔记」（旧记录保留但不再读取）；AI 自动记录的记忆（来源「模型记忆」）与作业点评自动薄弱点（来源「作业点评」）也保存在此。重建账户数据库或更换 Windows 用户可能导致内容无法读取。 |
 | `workspaces\student\study-coach\` | 学习教练的学习档案（仅 `student`）。`profile.md`、`plan\plan.md` 和 `reports\<YYYY-Www>.md` 需要确认写入，`progress\progress.json` 和 `mistakes\mistakes.csv` 自动更新。导出文件保存在 `reports\` 和 `progress\`。档案不保存聊天记录，不参与学习记忆注入。 |
 | `student-reminders.json` | 本机学习提醒开关和每日、每周已读日期，不含档案内容。 |
 | `deliveries\` | 练习生成交付文件。每次成功生成写入 `.md`、`.docx` 和分页 `.png`；不会自动清理，可手动删除。 |
@@ -262,7 +266,7 @@ try {
 | 启动脚本找不到 Python 或无法创建 `.venv` | 在新终端运行 `python --version` 或 `py -3 --version`，确认版本不低于 3.11，且已安装 `venv`、`ensurepip`。不要从其他机器复制虚拟环境。 |
 | 已装 .NET，仍无法编译或启动 | 用 `dotnet --list-sdks` 检查构建工具，用 `dotnet --list-runtimes` 确认存在 `Microsoft.WindowsDesktop.App 8.x`。不要只复制 `FinEduApp.exe`。 |
 | 账户名或密码错误，或提示尝试过多 | 使用小写演示账户名，密码与账户名相同。同一账户在 60 秒内累计 5 次失败后会暂时限制登录，请稍后再试。 |
-| 账户数据不可用 | 检查 `account.json` 是否可读、目录是否可写。不要直接删除账户文件；重新生成会改变盐值，可能导致已有密文无法解开。 |
+| 账户数据不可用 | 检查 `account.sqlite3` 是否完整可读；首次升级还需检查旧版 `account.json` 和目录写权限。不要删除数据库来重置密码，这可能恢复旧凭据或更换盐值，导致已有密文无法解开。 |
 | 尚未配置密钥 / 密钥不可用 | 关闭应用，按快速开始重新设置变量并从同一 PowerShell 窗口启动。检查是否误带引号、空格或换行，以及是否切换过账户。 |
 | 模型列表不可用，或发送按钮不可用 | 检查密钥状态和网络，再从模型菜单刷新。后端不读取系统代理环境变量。发送还需要非空输入、已选模型，且当前对话没有正在生成的回答。 |
 | 登录失效 / 本地服务已断开 | 点击左下角账户按钮重连并重新登录。断开时进行中的任务会标为失败；核对状态后再决定是否重新提交。 |
@@ -293,7 +297,7 @@ python -m venv .venv
 dotnet build desktop\FinEduApp.csproj -c Release
 ```
 
-已有 `.venv` 时可以跳过创建步骤。启动脚本优先使用 `.tools\sdk\dotnet.exe`（如存在），手动构建时也可用它替换 `dotnet`。修改桌面端代码后请退出正在运行的实例再构建。更新 Python 依赖清单后应重新执行安装命令，启动脚本只检查能否导入依赖。
+已有 `.venv` 时可以跳过创建步骤。启动脚本优先使用 `.tools\sdk\dotnet.exe`（如存在），手动构建时也可用它替换 `dotnet`。本机仓库的 `.tools\sdk` 已安装 .NET SDK 8.0.428；启动脚本会使用 `.tools\home`、`.tools\nuget`、`.tools\temp` 作为本地 .NET CLI、NuGet 缓存和临时目录，避免依赖用户目录（`.tools/` 不提交）。修改桌面端代码后请退出正在运行的实例再构建。更新 Python 依赖清单后应重新执行安装命令，启动脚本只检查能否导入依赖。
 
 ```powershell
 # 离线测试：不需要真实密钥，不调用付费模型
@@ -311,7 +315,7 @@ powershell -NoProfile -File .\tests\ui_login.ps1 -StudyPreview
 .\Start.cmd
 ```
 
-Python 离线测试共 95 项（service 24、framing 5、metadata 5、auth 10、workspace 6、memory 18、study 23、parallel_workflow 4），覆盖学习教练审批、账户与档案隔离、任务调度、模型参数和并行委派等。另用 `dotnet run --project tests\StudyChecks\StudyChecks.csproj -c Release` 检查学习提醒、跨年周次和 Office 格式；在命令末尾追加 `-- <UI证据目录>` 可校验桌面导出的测试夹具。它们不代替 WPF 界面检查或真实模型联机验收。应用依赖单个后端进程内的会话、目录和队列状态，请勿改用多个 Uvicorn worker。
+Python 离线测试共 99 项（service 24、framing 5、metadata 5、auth 14、workspace 6、memory 18、study 23、parallel_workflow 4），覆盖账户迁移与实时查库、学习教练审批、账户与档案隔离、任务调度、模型参数和并行委派等。另用 `dotnet run --project tests\StudyChecks\StudyChecks.csproj -c Release` 检查学习提醒、跨年周次和 Office 格式；在命令末尾追加 `-- <UI证据目录>` 可校验桌面导出的测试夹具。它们不代替 WPF 界面检查或真实模型联机验收。应用依赖单个后端进程内的会话、目录和队列状态，请勿改用多个 Uvicorn worker。
 
 ### 源码导航
 

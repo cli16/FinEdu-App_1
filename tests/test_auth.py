@@ -1,21 +1,28 @@
-"""Two demo accounts (teacher, student): hashed passwords, backend tokens, gated endpoints."""
+"""Built-in and registered accounts: storage, authentication and student isolation."""
+import base64
+import hashlib
 import json
+import os
+import sqlite3
 import tempfile
 import threading
 import unittest
+from contextlib import closing
 from pathlib import Path
+from unittest.mock import patch
 
 import httpx
 
-from backend.accounts import AccountStore
-from backend.api import create_app
+from backend.accounts import AccountStore, AlreadyRegistered
+from backend.api import SECRET_ENV, create_app
 from backend.vault import dpapi
+from backend.workspace import Grade, Workspace
 
 SESSION = {'X-FinEdu-Session': 'test-session'}
 ACCOUNTS = ('teacher', 'student')
 WRONG = 'not-the-password'
 RULE = '密码长度需为 1–128 位，且不含控制字符。'
-UNAVAILABLE = '账户数据不可用，请检查本地账户文件。'
+UNAVAILABLE = '账户数据不可用，请检查本地账户数据库。'
 
 
 class EmptyVault:
@@ -38,7 +45,8 @@ class AuthTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.folder = tempfile.TemporaryDirectory()
         self.addCleanup(self.folder.cleanup)
-        self.path = Path(self.folder.name) / 'account.json'
+        self.path = Path(self.folder.name) / 'account.sqlite3'
+        self.legacy = self.path.with_name('account.json')
         await self.start()
 
     async def start(self):
@@ -57,6 +65,88 @@ class AuthTests(unittest.IsolatedAsyncioTestCase):
     def use(self, token):
         self.client.headers['X-FinEdu-Auth'] = token
 
+    async def register(self, name='小林_01', email='lin+study@example.org', password='课本-Pass!'):
+        return await self.client.post('/auth/register', json={
+            'username': name, 'email': email, 'password': base64.b64encode(secret(password)).decode()})
+
+    async def test_registration_persists_without_signing_in_or_returning_email(self):
+        r = await self.register()
+        self.assertEqual((r.status_code, r.json()), (201, {'username': '小林_01'}))
+        self.assertEqual((await self.client.get('/status')).status_code, 401)
+        with closing(sqlite3.connect(self.path)) as db:
+            email, salt, digest = db.execute('SELECT email, salt, password_hash FROM accounts WHERE username=?',
+                                             ('小林_01',)).fetchone()
+        self.assertEqual(email, 'lin+study@example.org')
+        self.assertEqual(digest, hashlib.pbkdf2_hmac('sha256', '课本-Pass!'.encode(), salt, 600_000))
+        self.assertNotIn('课本-Pass!'.encode(), self.path.read_bytes())
+        await self.start()
+        self.assertNotIn(email, (await self.client.get('/auth/state')).text)
+        self.use(await self.login('小林_01', '课本-Pass!'))
+        self.assertEqual((await self.client.get('/workspace')).json()['total'], 0)
+        data = dict(mode='lesson', workflow=True, prompt='备课', model='mock', effort='none')
+        self.assertEqual((await self.client.post('/jobs', json=data)).status_code, 403)
+
+    async def test_registration_rejects_invalid_input_and_duplicates_without_switching_user(self):
+        self.use(await self.login())
+        for username in ('', '../test', 'a b', 'a' * 33):
+            self.assertEqual((await self.register(name=username)).status_code, 400)
+        for email in ('', 'a@', 'tom@example', 'x..x@example.org', 'a@-example.org', 'a@b@c.org'):
+            self.assertEqual((await self.register(email=email)).status_code, 400)
+        for password in ('', '    ', 'x\n', 'a' * 129):
+            self.assertEqual((await self.register(password=password)).status_code, 400)
+        for data in ({}, {'username': 'a', 'email': 'a@example.org', 'password': 'plaintext!'},
+                     {'username': 'a', 'email': 'a@example.org', 'password': 'YQ==', 'role': 'teacher'}):
+            self.assertEqual((await self.client.post('/auth/register', json=data)).status_code, 400)
+        self.assertEqual((await self.client.post('/auth/register', content=b'x' * 4097)).status_code, 413)
+        self.assertEqual((await self.client.post('/auth/register', headers={'X-FinEdu-Session': ''})).status_code, 403)
+        self.assertEqual((await self.register('Lin')).status_code, 201)
+        for name in ('Teacher', 'student', 'LIN'):
+            self.assertEqual((await self.register(name, 'other@example.org')).status_code, 409)
+        self.assertEqual((await self.register('other', 'LIN+study@example.org')).status_code, 409)
+        self.assertEqual((await self.client.get('/workspace')).status_code, 403)
+        self.assertEqual(AccountStore(self.path).names(), [*ACCOUNTS, 'Lin'])
+
+    async def test_existing_v1_upgrade_is_atomic_and_preserves_passwords(self):
+        teacher = AccountStore(self.path).get('teacher')
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute('ALTER TABLE accounts RENAME TO original')
+            db.execute('CREATE TABLE accounts AS SELECT username, algorithm, iterations, salt, password_hash FROM original')
+            db.execute('DROP TABLE original')
+            db.execute('PRAGMA user_version=1')
+        await self.start()
+        await self.login()
+        self.assertEqual((await self.register('teacher')).status_code, 409)
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone(), (1,))
+        self.assertEqual((await self.register()).status_code, 201)
+        self.assertEqual(AccountStore(self.path).get('teacher'), teacher)
+        await self.login('小林_01', '课本-Pass!')
+        await self.login('student')
+
+    async def test_active_student_tokens_keep_separate_workspaces_and_keys(self):
+        with patch.dict(os.environ, {SECRET_ENV: 'sk-unit-test-only'}):
+            self.assertEqual((await self.register()).status_code, 201)
+            first = await self.login('小林_01', '课本-Pass!')
+        with patch.dict(os.environ, {SECRET_ENV: ''}):
+            self.assertEqual((await self.register('小华', 'hua@example.org')).status_code, 201)
+            second = await self.login('小华', '课本-Pass!')
+            self.use(second)
+            self.assertFalse((await self.client.get('/status')).json()['configured'])
+            self.assertEqual((await self.client.get('/workspace')).json()['total'], 0)
+            self.use(first)
+            self.assertTrue((await self.client.get('/status')).json()['configured'])
+            root = next(self.path.parent.glob('profiles/*/secret.dpapi')).parent
+            profile = root / 'workspaces' / 'student' / 'study-coach' / 'profile.md'
+            profile.parent.mkdir(parents=True, exist_ok=True)
+            profile.write_text('仅小林可见', encoding='utf-8')
+            self.assertIn('仅小林可见', (await self.client.get('/study/archive')).json()['profile'])
+            self.use(second)
+            self.assertEqual((await self.client.get('/study/archive')).json()['profile'], '')
+            await self.start()
+            self.use(await self.login('小林_01', '课本-Pass!'))
+            self.assertTrue((await self.client.get('/status')).json()['configured'])
+            self.assertIn('仅小林可见', (await self.client.get('/study/archive')).json()['profile'])
+
     async def test_two_demo_accounts_are_created_with_username_passwords(self):
         state = (await self.client.get('/auth/state')).json()
         self.assertEqual(state, {'initialized': True, 'authenticated': False, 'loadError': False,
@@ -64,15 +154,19 @@ class AuthTests(unittest.IsolatedAsyncioTestCase):
         raw = self.path.read_bytes()
         self.assertNotIn('teacher'.encode('utf-16-le'), raw)
         self.assertNotIn('student'.encode('utf-16-le'), raw)
-        data = json.loads(raw)
-        self.assertEqual(data['version'], 2)
-        self.assertEqual([item['username'] for item in data['accounts']], list(ACCOUNTS))
-        for item in data['accounts']:
-            self.assertEqual(item['algorithm'], 'pbkdf2_sha256')
-            self.assertGreaterEqual(item['iterations'], 100_000)
-            self.assertNotIn('password', item)
-            self.assertEqual(len(item['salt']), 24)
-            self.assertEqual(len(item['hash']), 44)
+        self.assertFalse(self.legacy.exists())
+        with closing(sqlite3.connect(self.path)) as db:
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone(), (2,))
+            rows = db.execute('SELECT * FROM accounts ORDER BY rowid')
+            self.assertEqual([col[0] for col in rows.description],
+                             ['username', 'algorithm', 'iterations', 'salt', 'password_hash', 'email'])
+            records = rows.fetchall()
+        self.assertEqual([row[0] for row in records], list(ACCOUNTS))
+        self.assertNotEqual(records[0][3], records[1][3])
+        for name, algorithm, iterations, salt, digest, email in records:
+            self.assertIsNone(email)
+            self.assertEqual((algorithm, iterations, len(salt)), ('pbkdf2_sha256', 600_000, 16))
+            self.assertEqual(digest, hashlib.pbkdf2_hmac('sha256', name.encode(), salt, iterations))
         teacher = await self.login('teacher')
         student = await self.login('student')
         self.assertEqual((await self.client.get('/auth/state', headers={'X-FinEdu-Auth': teacher})).json()['authenticated'], True)
@@ -149,23 +243,85 @@ class AuthTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.post('/auth/login?username=student',
                                                   content=secret('student'))).status_code, 200)
 
-    async def test_unreadable_account_file_is_reported(self):
-        self.path.write_text('{not json')
+    async def test_login_and_state_read_live_database(self):
+        await self.login('teacher')
+        with closing(sqlite3.connect(self.path)) as db, db:
+            salt, count = db.execute('SELECT salt, iterations FROM accounts WHERE username=?', ('teacher',)).fetchone()
+            digest = hashlib.pbkdf2_hmac('sha256', b'changed', salt, count)
+            db.execute('UPDATE accounts SET password_hash=? WHERE username=?', (digest, 'teacher'))
+            db.execute('DELETE FROM accounts WHERE username=?', ('student',))
+        self.assertEqual((await self.client.get('/auth/state')).json()['accounts'], ['teacher'])
+        for name in ACCOUNTS:
+            r = await self.client.post('/auth/login', params={'username': name}, content=secret(name))
+            self.assertEqual(r.status_code, 401)
+        await self.login('teacher', 'changed')
+        await self.start()
+        self.assertEqual((await self.client.get('/auth/state')).json()['accounts'], ['teacher'])
+        await self.login('teacher', 'changed')
+
+    async def test_invalid_database_record_is_not_verified(self):
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute('UPDATE accounts SET iterations=1 WHERE username=?', ('teacher',))
+        self.assertTrue((await self.client.get('/auth/state')).json()['loadError'])
+        r = await self.client.post('/auth/login?username=teacher', content=secret('teacher'))
+        self.assertEqual((r.status_code, r.json()['detail']), (503, UNAVAILABLE))
+
+    async def test_unreadable_database_is_reported_without_reset(self):
+        self.path.write_bytes(b'not a database')
+        r = await self.client.post('/auth/login?username=teacher', content=secret('teacher'))
+        self.assertEqual(r.status_code, 503)
         await self.start()
         state = (await self.client.get('/auth/state')).json()
         self.assertEqual((state['initialized'], state['loadError'], state['accounts']), (False, True, []))
         r = await self.client.post('/auth/login?username=teacher', content=secret('teacher'))
         self.assertEqual((r.status_code, r.json()['detail']), (503, UNAVAILABLE))
+        self.assertEqual(self.path.read_bytes(), b'not a database')
 
-    async def test_legacy_admin_file_is_replaced_by_the_two_accounts(self):
-        self.path.write_text(json.dumps({
+    async def test_legacy_hashes_and_encrypted_student_records_survive_migration(self):
+        self.path.unlink()
+        records = []
+        for name in ACCOUNTS:
+            salt = name.encode().ljust(16, b'-')
+            digest = hashlib.pbkdf2_hmac('sha256', b'legacy-password', salt, 120_000)
+            records.append(dict(username=name, algorithm='pbkdf2_sha256', iterations=120_000,
+                                salt=base64.b64encode(salt).decode(), hash=base64.b64encode(digest).decode()))
+        original = json.dumps({'version': 2, 'accounts': records})
+        self.legacy.write_text(original)
+        old = Workspace(self.path.parent, base64.b64decode(records[1]['salt']))
+        old.append('before', Grade(score=82, topics=['代数'], mistakes=[]), '迁移前的反馈')
+        await self.start()
+        self.assertEqual(self.legacy.read_text(), original)
+        for row in records:
+            self.assertEqual(AccountStore(self.path).get(row['username']), {
+                'iterations': row['iterations'], 'salt': base64.b64decode(row['salt']),
+                'hash': base64.b64decode(row['hash'])})
+            self.use(await self.login(row['username'], 'legacy-password'))
+        r = await self.client.get('/workspace')
+        self.assertEqual(r.status_code, 200)
+        self.assertIn('迁移前的反馈', r.text)
+        self.legacy.write_text('ignored after migration')
+        await self.start()
+        await self.login('student', 'legacy-password')
+
+    async def test_invalid_legacy_data_does_not_create_default_accounts(self):
+        self.path.unlink()
+        self.legacy.write_text('{"version":2,"accounts":[]}')
+        await self.start()
+        self.assertTrue((await self.client.get('/auth/state')).json()['loadError'])
+        r = await self.client.post('/auth/login?username=teacher', content=secret('teacher'))
+        self.assertEqual(r.status_code, 503)
+        self.assertFalse(self.path.exists())
+
+    async def test_legacy_admin_is_not_imported(self):
+        self.path.unlink()
+        self.legacy.write_text(json.dumps({
             'version': 1, 'username': 'admin', 'algorithm': 'pbkdf2_sha256',
             'iterations': 600_000, 'salt': 'AAAAAAAAAAAAAAAAAAAAAA==',
             'hash': 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA='}))
         await self.start()
         state = (await self.client.get('/auth/state')).json()
         self.assertEqual((state['initialized'], state['accounts']), (True, list(ACCOUNTS)))
-        self.assertEqual(json.loads(self.path.read_bytes())['version'], 2)
+        self.assertEqual(json.loads(self.legacy.read_bytes())['version'], 1)
         old = await self.client.post('/auth/login?username=admin', content=secret('admin'))
         self.assertEqual((old.status_code, old.json()['detail']), (401, '账号或密码不正确。'))
         self.assertEqual((await self.client.post('/auth/login?username=teacher',
@@ -173,19 +329,42 @@ class AuthTests(unittest.IsolatedAsyncioTestCase):
 
 
 class AccountStoreTests(unittest.TestCase):
+    def test_concurrent_registration_rejects_duplicate_email(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store = AccountStore(Path(folder) / 'account.sqlite3')
+            store.ensure()
+            barrier = threading.Barrier(2)
+            outcomes = []
+
+            def attempt(name):
+                barrier.wait()
+                try:
+                    store.register(name, 'same@example.org', b'test')
+                    outcomes.append('created')
+                except AlreadyRegistered:
+                    outcomes.append('duplicate')
+
+            threads = [threading.Thread(target=attempt, args=(name,)) for name in ('first', 'second')]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+            self.assertCountEqual(outcomes, ['created', 'duplicate'])
+            self.assertEqual(len(store.names()), 3)
+
     def test_concurrent_first_load_creates_one_valid_file(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        store = AccountStore(Path(folder.name) / 'account.json')
+        store = AccountStore(Path(folder.name) / 'account.sqlite3')
         barrier = threading.Barrier(8)
         errors = []
+        salts = []
 
         def attempt():
             barrier.wait()
             try:
-                records = store.ensure()
-                if list(records) != list(ACCOUNTS):
-                    errors.append(list(records))
+                store.ensure()
+                salts.append(store.get('student')['salt'])
             except Exception as exc:  # noqa: BLE001 - the test records every failure
                 errors.append(exc)
 
@@ -195,8 +374,5 @@ class AccountStoreTests(unittest.TestCase):
         for thread in threads:
             thread.join()
         self.assertEqual(errors, [])
-        records = store.load()
-        self.assertEqual(list(records), list(ACCOUNTS))
-        for name in ACCOUNTS:
-            self.assertTrue(store.verify(records[name], name.encode('utf-8')))
-            self.assertFalse(store.verify(records[name], WRONG.encode('utf-8')))
+        self.assertEqual(store.names(), list(ACCOUNTS))
+        self.assertEqual(salts, [store.get('student')['salt']] * len(threads))

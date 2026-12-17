@@ -33,13 +33,12 @@ internal sealed class DeliveryPackage
 /// </summary>
 internal static class DeliveryBuilder
 {
-    public static DeliveryPackage Build(string prompt, string answer, string jobId)
+    public static DeliveryPackage Build(string prompt, string answer, string jobId, string accountRoot)
     {
         var title = Title(prompt);
         var baseName = BaseName(title);
-        var root = ResolveDataDirectory();
         var suffix = string.IsNullOrWhiteSpace(jobId) ? Guid.NewGuid().ToString("N")[..8] : jobId.Length <= 8 ? jobId : jobId[..8];
-        var folder = Path.Combine(root, "deliveries", $"{baseName}_{suffix}");
+        var folder = Path.Combine(accountRoot, "deliveries", $"{baseName}_{suffix}");
         Directory.CreateDirectory(folder);
 
         var files = new List<DeliveryFile>();
@@ -112,15 +111,6 @@ internal static class DeliveryBuilder
     }
 
     private static string? Append(string? current, string extra) => string.IsNullOrEmpty(current) ? extra : current + " " + extra;
-
-    private static string ResolveDataDirectory()
-    {
-        // Respect the overridable environment variable so isolated tests/profiles work,
-        // and fall back to the shell folder outside of tests.
-        var env = Environment.GetEnvironmentVariable("LOCALAPPDATA");
-        if (!string.IsNullOrWhiteSpace(env)) return Path.Combine(env, "FinEduApp");
-        return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FinEduApp");
-    }
 
     private static string Title(string prompt)
     {

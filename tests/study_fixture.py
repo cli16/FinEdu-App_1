@@ -116,7 +116,9 @@ if __name__ == '__main__':
     if folder.parent != Path(gettempdir()).resolve() or not folder.name.startswith('FinEdu-login-'):
         raise ValueError('Expected a temporary test folder')
     root = folder / 'FinEduApp'
-    store = Workspace(root, AccountStore(root / 'account.json').ensure()['student']['salt'])
+    accounts = AccountStore(root / 'account.sqlite3')
+    accounts.ensure()
+    store = Workspace(root, accounts.get('student')['salt'])
     for n, score in enumerate([62, 74, 81, 70, 86, 89, 83, 92], 1):
         mistakes = ['第 2 题：展开 2(x − 3) 时漏乘了常数 3，正确结果为 2x − 6。'] if n == 4 else ['第 1 题：移项后常数项没有变号。']
         grade = Grade(score=score, topics=['一元一次方程', '分配律'], mistakes=mistakes)

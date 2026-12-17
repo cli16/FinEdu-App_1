@@ -77,10 +77,9 @@ public partial class SettingsWindow : Window
         panel.Children.Add(versionText);
         panel.Children.Add(new TextBlock { Text = meta.Description, TextWrapping = TextWrapping.Wrap, Foreground = muted });
 
-        var dataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "FinEduApp");
         panel.Children.Add(AboutCard(ink, muted, line, "本机数据", [
-            $"数据目录：{dataDir}",
-            "账户数据 account.json：只保存加盐口令哈希，不含明文口令。",
+            $"当前账户数据目录：{service.AccountRoot}",
+            $"账户数据库：{Path.Combine(Backend.DataRoot, "account.sqlite3")}。保存用户名、注册邮箱和加盐口令哈希，不含明文口令。",
             "密钥密文 secret.dpapi：由当前 Windows 账户的 DPAPI 与登录口令派生的熵加密，没有正确口令无法解开。",
             "对话与任务记录只保存在内存中，关闭应用后即清空。"
         ]));

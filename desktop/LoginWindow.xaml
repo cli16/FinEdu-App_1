@@ -56,25 +56,45 @@
             </Canvas>
         </Grid>
         <local:CaptionButtons Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Top"/>
-        <ScrollViewer Grid.Column="1" Margin="0,40,0,0" VerticalScrollBarVisibility="Auto" Focusable="False">
-        <StackPanel Margin="44,12,44,16">
+        <ScrollViewer x:Name="ContentScrollViewer" Grid.Column="1" Margin="0,40,0,0" VerticalScrollBarVisibility="Auto" Focusable="False">
+        <StackPanel Margin="44,6,44,10">
             <TextBlock x:Name="Headline" Text="账户登录" FontSize="25" FontWeight="Bold"/>
-            <TextBlock x:Name="Hint" Text="请输入账户名与密码。" Margin="0,8,0,25" Foreground="{StaticResource Muted}"/>
+            <TextBlock x:Name="Hint" Text="请输入账户名与密码。" Margin="0,6,0,16" Foreground="{StaticResource Muted}" TextWrapping="Wrap"/>
             <TextBlock x:Name="AccountLabel" Text="账户名" Margin="0,0,0,7"/>
             <Border Style="{StaticResource Field}">
                 <TextBox x:Name="AccountBox" MaxLength="32" BorderThickness="0" Background="Transparent" Padding="11,0"
                          VerticalContentAlignment="Center" AutomationProperties.Name="账户名"/>
             </Border>
+            <StackPanel x:Name="EmailPanel" Visibility="Collapsed">
+                <TextBlock x:Name="EmailLabel" Text="邮箱" Margin="0,18,0,7"/>
+                <Border Style="{StaticResource Field}">
+                    <TextBox x:Name="EmailBox" MaxLength="254" BorderThickness="0" Background="Transparent" Padding="11,0"
+                             VerticalContentAlignment="Center" AutomationProperties.Name="注册邮箱"/>
+                </Border>
+            </StackPanel>
             <TextBlock x:Name="PasswordLabel" Text="密码" Margin="0,18,0,7"/>
             <Border Style="{StaticResource Field}">
                 <PasswordBox x:Name="Password" MaxLength="128" BorderThickness="0" Background="Transparent" Padding="11,0"
                              VerticalContentAlignment="Center" PasswordChar="●" AutomationProperties.Name="账户密码"/>
             </Border>
-            <TextBlock x:Name="Error" Foreground="#AB391F" FontSize="13" Margin="0,9,0,14" MinHeight="19" TextWrapping="Wrap"/>
+            <StackPanel x:Name="ConfirmPasswordPanel" Visibility="Collapsed">
+                <TextBlock x:Name="ConfirmPasswordLabel" Text="确认密码" Margin="0,18,0,7"/>
+                <Border Style="{StaticResource Field}">
+                    <PasswordBox x:Name="ConfirmPassword" MaxLength="128" BorderThickness="0" Background="Transparent" Padding="11,0"
+                                 VerticalContentAlignment="Center" PasswordChar="●" AutomationProperties.Name="确认密码"/>
+                </Border>
+            </StackPanel>
+            <Grid Margin="0,6,0,8" MinHeight="19">
+                <TextBlock x:Name="Error" Foreground="#AB391F" FontSize="13" TextWrapping="Wrap"/>
+                <TextBlock x:Name="RegistrationSuccess" Foreground="#287B60" FontSize="13" TextWrapping="Wrap"/>
+            </Grid>
             <DockPanel Height="44">
                 <Button x:Name="CancelButton" Content="取消" IsCancel="True" Width="94" Margin="0,0,12,0"/>
                 <Button x:Name="LoginButton" Style="{StaticResource Primary}" Click="Submit" Content="登录" IsDefault="True"/>
             </DockPanel>
+            <Button x:Name="ToggleRegistration" Content="还没有账户？注册学生账户" Click="ToggleRegistrationClick"
+                     Margin="0,6,0,0" HorizontalAlignment="Center" Background="Transparent" BorderThickness="0"
+                     Foreground="{StaticResource Teal}" Padding="12,5"/>
         </StackPanel>
         </ScrollViewer>
     </Grid>

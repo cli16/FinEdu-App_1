@@ -7,29 +7,31 @@ namespace FinEduApp;
 // Only preferences and acknowledged calendar dates are persisted, never lesson content.
 internal sealed record StudyReminders(bool Enabled, DateOnly DailyRead, DateOnly WeeklyRead)
 {
-    private static string FileName => Path.Combine(
+    private static string FileName(string? accountRoot) => Path.Combine(accountRoot ?? Path.Combine(
         Environment.GetEnvironmentVariable("LOCALAPPDATA") ?? Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "FinEduApp", "student-reminders.json");
+        "FinEduApp"), "student-reminders.json");
 
-    internal static StudyReminders Load(DateTime now)
+    internal static StudyReminders Load(DateTime now, string? accountRoot = null)
     {
-        if (File.Exists(FileName))
-            return JsonSerializer.Deserialize<StudyReminders>(File.ReadAllText(FileName)) ?? throw new InvalidDataException();
+        var path = FileName(accountRoot);
+        if (File.Exists(path))
+            return JsonSerializer.Deserialize<StudyReminders>(File.ReadAllText(path)) ?? throw new InvalidDataException();
         // A new installation starts today, without a fictitious backlog.
         var yesterday = DateOnly.FromDateTime(now).AddDays(-1);
         var initial = new StudyReminders(true, yesterday, yesterday);
-        initial.Save();
+        initial.Save(accountRoot);
         return initial;
     }
 
-    internal void Save()
+    internal void Save(string? accountRoot = null)
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(FileName)!);
-        var temp = FileName + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        var path = FileName(accountRoot);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
             File.WriteAllText(temp, JsonSerializer.Serialize(this));
-            File.Move(temp, FileName, true);
+            File.Move(temp, path, true);
         }
         finally { File.Delete(temp); }
     }

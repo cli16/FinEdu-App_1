@@ -1,16 +1,17 @@
-"""Two built-in demo accounts (teacher, student): salted password hashes, never reversible secrets."""
+"""SQLite-backed sign-in. Only bearer tokens and login throttling live in memory."""
 import base64
 import hashlib
 import json
 import os
+import re
 import secrets
+import sqlite3
 import tempfile
+from contextlib import closing, contextmanager
 from pathlib import Path
 from time import monotonic
 
-# Demo accounts: the password of each account is its own name. Only salted hashes are stored.
-ACCOUNTS = ('teacher', 'student')
-DEFAULT_PASSWORDS = {name: name for name in ACCOUNTS}
+DEMO_ACCOUNTS = ('teacher', 'student')
 ALGORITHM = 'pbkdf2_sha256'
 ITERATIONS = 600_000
 MIN_ITERATIONS = 100_000
@@ -19,11 +20,13 @@ SALT_BYTES = 16
 HASH_BYTES = 32
 MIN_PASSWORD = 1
 MAX_PASSWORD = 128
-MAX_ACCOUNT_BYTES = 8_192
+MAX_LEGACY_BYTES = 8_192
+MAX_DATABASE_BYTES = 4 * 1024 * 1024
 MAX_TOKENS = 8
 MAX_FAILURES = 5
 FAILURE_WINDOW = 60.0
 SECRET_CONTEXT = b'finedu-secret-v1'
+SCHEMA_VERSION = 2
 
 
 class AccountError(Exception):
@@ -40,6 +43,24 @@ class Locked(AccountError):
 
 class Unavailable(AccountError):
     pass
+
+
+class RegistrationError(AccountError):
+    """Only fixed, user-facing validation messages, never the submitted values."""
+
+
+class AlreadyRegistered(RegistrationError):
+    pass
+
+
+def valid_email(email: str) -> bool:
+    local, _, domain = email.partition('@')
+    if not 1 <= len(local) <= 64 or len(email) > 254 or '.' not in domain:
+        return False
+    if not all(re.fullmatch(r"[a-zA-Z0-9!#$%&'*+/=?^_`{|}~-]+", part) for part in local.split('.')):
+        return False
+    return all(re.fullmatch(r'[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?', label)
+               for label in domain.split('.'))
 
 
 def parse_password(value: bytes) -> str | None:
@@ -64,131 +85,185 @@ def derive_secret_entropy(password: bytes, salt: bytes) -> bytes:
     return hashlib.pbkdf2_hmac('sha256', password, salt + SECRET_CONTEXT, ITERATIONS, dklen=32)
 
 
-def _encode(value: bytes) -> str:
-    return base64.b64encode(value).decode('ascii')
+def _record(algorithm, iterations, salt, digest) -> dict:
+    if algorithm != ALGORITHM or type(iterations) is not int or not MIN_ITERATIONS <= iterations <= MAX_ITERATIONS:
+        raise ValueError('Unsupported password parameters')
+    if not isinstance(salt, bytes) or len(salt) != SALT_BYTES:
+        raise ValueError('Invalid account salt')
+    if not isinstance(digest, bytes) or len(digest) != HASH_BYTES:
+        raise ValueError('Invalid password hash')
+    return {'iterations': iterations, 'salt': salt, 'hash': digest}
 
 
-def _decode(value: object, size: int) -> bytes:
+def _decode(value: object) -> bytes:
     if not isinstance(value, str):
         raise ValueError('Account field must be text')
-    raw = base64.b64decode(value, validate=True)
-    if len(raw) != size:
-        raise ValueError('Account field has the wrong length')
-    return raw
+    return base64.b64decode(value, validate=True)
 
 
-class AccountStore:
-    """One version-2 JSON file with the password hashes of both demo accounts, written atomically."""
-
-    def __init__(self, path: Path | None = None):
-        self.path = path or Path(os.environ['LOCALAPPDATA']) / 'FinEduApp' / 'account.json'
-
-    def load(self) -> dict[str, dict] | None:
-        """Returns the records keyed by account name; None when missing or legacy single-account."""
-        try:
-            if self.path.stat().st_size > MAX_ACCOUNT_BYTES:
-                raise ValueError('Account file too large')
-            raw = self.path.read_bytes()
-        except FileNotFoundError:
-            return None
+def _initial_records(legacy: Path) -> dict[str, dict]:
+    """Only used before the first database is published. Never modify the legacy file."""
+    try:
+        with legacy.open('rb') as source:
+            raw = source.read(MAX_LEGACY_BYTES + 1)
+    except FileNotFoundError:
+        raw = None
+    if raw is not None:
+        if len(raw) > MAX_LEGACY_BYTES:
+            raise ValueError('Account file too large')
         data = json.loads(raw)
         if not isinstance(data, dict):
             raise ValueError('Unsupported account file')
-        # A version-1 file held only the old single admin account; it is replaced by the two
-        # demo accounts on the next load instead of leaving the app unusable.
-        if data.get('version') == 1 or 'username' in data:
-            return None
-        if data.get('version') != 2 or not isinstance(data.get('accounts'), list):
+        if data.get('version') == 2 and isinstance(data.get('accounts'), list):
+            records = {}
+            for item in data['accounts']:
+                if not isinstance(item, dict):
+                    raise ValueError('Invalid account record')
+                name = item.get('username')
+                if name not in DEMO_ACCOUNTS or name in records:
+                    raise ValueError('Invalid legacy account')
+                records[name] = _record(item.get('algorithm'), item.get('iterations'),
+                                        _decode(item.get('salt')), _decode(item.get('hash')))
+            if set(records) != set(DEMO_ACCOUNTS):
+                raise ValueError('Incomplete legacy accounts')
+            return records
+        if data.get('version') != 1 or data.get('username') != 'admin':
             raise ValueError('Unsupported account file')
-        records: dict[str, dict] = {}
-        for item in data['accounts']:
-            if not isinstance(item, dict) or item.get('algorithm') != ALGORITHM:
-                raise ValueError('Unsupported account record')
-            name = item.get('username')
-            if name not in ACCOUNTS or name in records:
-                raise ValueError('Unsupported account record')
-            iterations = item.get('iterations')
-            if type(iterations) is not int or not MIN_ITERATIONS <= iterations <= MAX_ITERATIONS:
-                raise ValueError('Unsupported iteration count')
-            records[name] = {'iterations': iterations,
-                             'salt': _decode(item.get('salt'), SALT_BYTES),
-                             'hash': _decode(item.get('hash'), HASH_BYTES)}
-        if set(records) != set(ACCOUNTS):
-            raise ValueError('Account file is incomplete')
-        return {name: records[name] for name in ACCOUNTS}
 
-    def ensure(self) -> dict[str, dict]:
-        """Loads the accounts, creating the two demo accounts when the file is missing or legacy."""
-        current = self.load()
-        if current is not None:
-            return current
-        legacy = self.path.exists()
-        accounts = []
-        for name in ACCOUNTS:
-            salt = secrets.token_bytes(SALT_BYTES)
-            digest = _derive(DEFAULT_PASSWORDS[name].encode('utf-8'), salt, ITERATIONS)
-            accounts.append({'username': name, 'algorithm': ALGORITHM, 'iterations': ITERATIONS,
-                             'salt': _encode(salt), 'hash': _encode(digest)})
-        payload = json.dumps({'version': 2, 'accounts': accounts}, separators=(',', ':')).encode()
+    # Fresh installation or obsolete single-admin demo. There is no default-password
+    # fallback during authentication, even if a row is later removed.
+    records = {}
+    for name in DEMO_ACCOUNTS:
+        salt = secrets.token_bytes(SALT_BYTES)
+        records[name] = _record(ALGORITHM, ITERATIONS, salt, _derive(name.encode(), salt, ITERATIONS))
+    return records
+
+
+class AccountStore:
+    """Publish atomically; only registration opens an existing database for writing."""
+
+    def __init__(self, path: Path | None = None):
+        self.path = path or Path(os.environ['LOCALAPPDATA']) / 'FinEduApp' / 'account.sqlite3'
+
+    def _create(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = None
-        try:
-            with tempfile.NamedTemporaryFile(dir=self.path.parent, delete=False) as f:
-                tmp = Path(f.name)
-                f.write(payload)
-            if legacy:
-                # The old single-admin file cannot be used any more; replace it atomically.
-                os.replace(tmp, self.path)
-            else:
-                try:
-                    # A hard link refuses to overwrite, so two instances cannot both create the file.
-                    os.link(tmp, self.path)
-                except FileExistsError:
-                    pass
-                except OSError:
-                    os.replace(tmp, self.path)  # no hard links here: fall back to an atomic replace
-        finally:
-            if tmp is not None:
-                tmp.unlink(missing_ok=True)
-        records = self.load()
-        if records is None:
-            raise Unavailable()
-        return records
+        records = _initial_records(self.path.with_name('account.json'))
+        with tempfile.TemporaryDirectory(dir=self.path.parent) as folder:
+            temp = Path(folder) / 'new.sqlite3'
+            with closing(sqlite3.connect(temp)) as db, db:
+                db.execute('BEGIN')
+                db.execute(f'PRAGMA user_version = {SCHEMA_VERSION}')
+                db.execute('''CREATE TABLE accounts (
+                    username TEXT PRIMARY KEY NOT NULL,
+                    algorithm TEXT NOT NULL,
+                    iterations INTEGER NOT NULL,
+                    salt BLOB NOT NULL CHECK(length(salt) = 16),
+                    password_hash BLOB NOT NULL CHECK(length(password_hash) = 32),
+                    email TEXT COLLATE NOCASE UNIQUE
+                )''')
+                db.executemany('INSERT INTO accounts VALUES (?, ?, ?, ?, ?, NULL)', [
+                    (name, ALGORITHM, row['iterations'], row['salt'], row['hash'])
+                    for name, row in records.items()])
+            # Never overwrite the winner of a concurrent first launch or rotate its salts.
+            try:
+                if os.name == 'nt':
+                    temp.rename(self.path)  # Windows rename refuses an existing destination.
+                else:
+                    os.link(temp, self.path)
+            except FileExistsError:
+                pass
 
-    def verify(self, record: dict, password: bytes) -> bool:
-        return secrets.compare_digest(_derive(password, record['salt'], record['iterations']),
-                                      record['hash'])
+    @contextmanager
+    def _open(self, *, write=False):
+        if not 0 < self.path.stat().st_size <= MAX_DATABASE_BYTES:
+            raise ValueError('Invalid account database size')
+        uri = self.path.absolute().as_uri() + ('?mode=rw' if write else '?mode=ro')
+        with closing(sqlite3.connect(uri, uri=True)) as db, db:
+            if write:
+                page_size = db.execute('PRAGMA page_size').fetchone()[0]
+                db.execute(f'PRAGMA max_page_count = {MAX_DATABASE_BYTES // page_size}')
+            db.execute('BEGIN IMMEDIATE' if write else 'BEGIN')
+            version = db.execute('PRAGMA user_version').fetchone()[0]
+            if version not in (1, SCHEMA_VERSION):
+                raise ValueError('Unsupported account schema')
+            if write and version == 1:
+                # Upgrade in the same transaction as the first registration; preserve all salts.
+                db.execute('ALTER TABLE accounts ADD COLUMN email TEXT COLLATE NOCASE')
+                db.execute('CREATE UNIQUE INDEX account_email ON accounts(email)')
+                db.execute(f'PRAGMA user_version = {SCHEMA_VERSION}')
+            yield db
+
+    def ensure(self) -> None:
+        if not self.path.exists():
+            self._create()
+        self.names()
+
+    def names(self) -> list[str]:
+        with self._open() as db:
+            rows = db.execute('SELECT username, algorithm, iterations, salt, password_hash FROM accounts ORDER BY rowid')
+            names = []
+            for name, *fields in rows:
+                if not isinstance(name, str) or not name:
+                    raise ValueError('Invalid username')
+                _record(*fields)
+                names.append(name)
+            if not names:
+                raise ValueError('Empty account database')
+            return names
+
+    def get(self, username: str) -> dict | None:
+        with self._open() as db:
+            row = db.execute('SELECT algorithm, iterations, salt, password_hash FROM accounts WHERE username = ?',
+                             (username,)).fetchone()
+        return _record(*row) if row is not None else None
+
+    def register(self, username: str, email: str, password: bytes) -> None:
+        if not re.fullmatch(r'[\w-]{1,32}', username):
+            raise RegistrationError('用户名需为 1–32 位字母、数字、下划线或短横线。')
+        if not valid_email(email):
+            raise RegistrationError('请输入有效的邮箱地址。')
+        if not password.decode('utf-8').strip():
+            raise RegistrationError('密码不能全为空格。')
+        salt = secrets.token_bytes(SALT_BYTES)
+        digest = _derive(password, salt, ITERATIONS)
+        with self._open(write=True) as db:
+            # BEGIN IMMEDIATE serializes duplicate checks across independent desktop instances.
+            name = username.casefold()
+            if name in DEMO_ACCOUNTS or any(row[0].casefold() == name for row in db.execute('SELECT username FROM accounts')):
+                raise AlreadyRegistered('该用户名已被使用，请换一个用户名。')
+            if db.execute('SELECT 1 FROM accounts WHERE email = ?', (email,)).fetchone():
+                raise AlreadyRegistered('该邮箱已注册，请直接登录或更换邮箱。')
+            db.execute('''INSERT INTO accounts (username, algorithm, iterations, salt, password_hash, email)
+                          VALUES (?, ?, ?, ?, ?, ?)''', (username, ALGORITHM, ITERATIONS, salt, digest, email))
+
+
+STORAGE_ERRORS = (OSError, ValueError, sqlite3.Error, RecursionError)
 
 
 class Auth:
-    """Account state, password checks and the bearer tokens of one backend process."""
+    """Database-backed password checks and the bearer tokens of one backend process."""
 
     def __init__(self, store: AccountStore):
         self.store = store
-        self.records: dict[str, dict] = {}
         self.load_error = False
         self.tokens: dict[str, tuple[str, float]] = {}
         self.failures: dict[str, list[float]] = {}
 
     def load(self) -> None:
         try:
-            self.records = self.store.ensure()
+            self.store.ensure()
             self.load_error = False
-        except (OSError, ValueError, Unavailable):
-            self.records = {}
+        except STORAGE_ERRORS:
+            # Keep the service reachable: /auth/state reports the failure and offers retry.
             self.load_error = True
 
-    @property
-    def initialized(self) -> bool:
-        return bool(self.records)
-
-    @property
-    def accounts(self) -> list[str]:
-        return list(self.records)
-
     def state(self, token: bytes) -> dict:
-        return {'initialized': self.initialized, 'authenticated': self.verify(token),
-                'loadError': self.load_error, 'accounts': self.accounts}
+        try:
+            names = [] if self.load_error else self.store.names()
+        except STORAGE_ERRORS:
+            names = []
+        return {'initialized': bool(names), 'authenticated': self.verify(token),
+                'loadError': not names, 'accounts': names}
 
     def verify(self, token: bytes) -> bool:
         return any(secrets.compare_digest(token, known.encode('utf-8')) for known in self.tokens)
@@ -201,10 +276,21 @@ class Auth:
                 return username
         return None
 
-    def login(self, username: str, password: bytes) -> str:
+    def register(self, username: str, email: str, password: bytes) -> None:
         if self.load_error:
             raise Unavailable()
-        record = self.records.get(username)
+        try:
+            self.store.register(username, email, password)
+        except STORAGE_ERRORS:
+            raise Unavailable() from None
+
+    def login(self, username: str, password: bytes) -> tuple[str, bytes]:
+        if self.load_error:
+            raise Unavailable()
+        try:
+            record = self.store.get(username)
+        except STORAGE_ERRORS:
+            raise Unavailable() from None
         if record is None:
             raise InvalidPassword()
         now = monotonic()
@@ -212,11 +298,12 @@ class Auth:
         self.failures[username] = seen
         if len(seen) >= MAX_FAILURES:
             raise Locked()
-        if not self.store.verify(record, password):
+        digest = _derive(password, record['salt'], record['iterations'])
+        if not secrets.compare_digest(digest, record['hash']):
             seen.append(now)
             raise InvalidPassword()
         self.failures[username] = []
-        return self._issue(username)
+        return self._issue(username), record['salt']
 
     def logout(self, token: bytes) -> None:
         for known in list(self.tokens):

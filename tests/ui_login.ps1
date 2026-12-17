@@ -1,4 +1,4 @@
-﻿# Run in Windows PowerShell after a Release build, with other FinEdu instances closed.
+# Run in Windows PowerShell after a Release build, with other FinEdu instances closed.
 using namespace System.Windows.Automation
 param([switch]$UpdatePreviews, [switch]$StudyPreview, [string]$EvidenceDir, [switch]$ApprovalPreview, [switch]$SharingPreview)
 
@@ -543,6 +543,44 @@ try {
     if ($ApprovalPreview) { Test-Approval; return }
     if ($SharingPreview) { Test-Sharing; return }
     Save-Preview 'images\FinEdu-login.png'
+    Save-Evidence 'login.png'
+    $loginHandle = $root.Current.NativeWindowHandle
+    Click ToggleRegistration
+    $null = Wait-For { (Is-Shown EmailBox) -and (Is-Shown ConfirmPassword) -and (Find-Control LoginButton).Current.Name -eq '注册' } 'registration form'
+    if ((Get-Root).Current.NativeWindowHandle -ne $loginHandle) { throw 'Registration opened a new window.' }
+    Save-Preview 'images\FinEdu-register.png'
+    Save-Evidence 'register.png'
+    Click ToggleRegistration
+    $null = Wait-For { !(Is-Shown EmailBox) -and (Find-Control LoginButton).Current.Name -eq '登录' } 'back to sign-in'
+    Click ToggleRegistration
+    $null = Wait-For { Is-Shown ConfirmPassword } 'reopen registration'
+    (Find-Control AccountBox).GetCurrentPattern([ValuePattern]::Pattern).SetValue('小林_01')
+    (Find-Control EmailBox).GetCurrentPattern([ValuePattern]::Pattern).SetValue('invalid')
+    Click LoginButton
+    $null = Wait-For { (Find-Control Error).Current.Name -like '*邮箱*' } 'invalid email'
+    (Find-Control EmailBox).GetCurrentPattern([ValuePattern]::Pattern).SetValue('lin@example.org')
+    (Find-Control Password).GetCurrentPattern([ValuePattern]::Pattern).SetValue('study-test')
+    (Find-Control ConfirmPassword).GetCurrentPattern([ValuePattern]::Pattern).SetValue('different')
+    Click LoginButton
+    $null = Wait-For { (Find-Control Error).Current.Name -like '*不一致*' } 'mismatched passwords'
+    (Find-Control ConfirmPassword).GetCurrentPattern([ValuePattern]::Pattern).SetValue('study-test')
+    Click LoginButton
+    $null = Wait-For { (Find-Control RegistrationSuccess).Current.Name -like '注册成功*' -and (Find-Control LoginButton).Current.Name -eq '登录' } 'registration succeeded'
+    if ((Find-Control AccountBox).GetCurrentPattern([ValuePattern]::Pattern).Current.Value -ne '小林_01' -or
+        (Is-Shown ConfirmPassword) -or (Get-Root).Current.NativeWindowHandle -ne $loginHandle) { throw 'Registration did not return to sign-in.' }
+    Click LoginButton
+    $null = Wait-For { (Find-Control Error).Current.Name -eq '请输入密码。' } 'password cleared'
+    Sign-In '小林_01' 'study-test'
+    $root = Wait-For { $w = Get-Root; if ($w.Current.Name -and $w.Current.Name -ne 'FinEdu 账户登录') { $w } } 'registered account window'
+    $null = Wait-For { (Find-Control Account).Current.Name -eq '已登录：小林_01' -and (Is-Shown StudyButton) -and (Is-Shown StudyArchiveButton) } 'registered student'
+    $null = Assert-Modes @('学习教练','练习生成','作业点评')
+    if (!(Test-Path "$data\FinEduApp\profiles\*\student-reminders.json") -or (Test-Path "$data\FinEduApp\student-reminders.json")) { throw 'Registered student used demo reminders.' }
+    $null = $app.CloseMainWindow()
+    Assert-Exit
+    'Registration UI smoke passed.'
+    $app = Start-TestApp
+    $root = Wait-For { $w = Get-Root; if ($w.Current.Name -eq 'FinEdu 账户登录') { $w } } 'relaunch after registration'
+    $null = Wait-For { (Find-Control LoginButton).Current.IsEnabled } 'local backend after registration'
     Sign-In teacher wrong
     $loginError = Wait-For { (Find-Control Error).Current.Name } 'bad password'
     if ($loginError -ne '账号或密码不正确。') { throw "Unexpected login result: $loginError" }
@@ -1018,9 +1056,9 @@ try {
     Click CancelButton
     Assert-Exit
 
-    # Only replace the temporary fixture. An unreadable account file must not open the workspace.
-    $accountFile = Join-Path $data.FullName 'FinEduApp\account.json'
-    [IO.File]::WriteAllText($accountFile, '{bad')
+    # Only replace the temporary fixture. An unreadable database must not open the workspace.
+    $accountFile = Join-Path $data.FullName 'FinEduApp\account.sqlite3'
+    [IO.File]::WriteAllText($accountFile, 'not a database')
     $app = Start-TestApp
     $root = Wait-For { $w = Get-Root; if ($w.Current.Name -eq 'FinEdu 账户登录') { $w } } 'close login'
     $null = Wait-For { (Find-Control LoginButton).Current.Name -eq '重新连接' } 'retry after account load error'
@@ -1042,7 +1080,7 @@ try {
             $null = $app.WaitForExit(3000)
         }
     }
-    $accountFile = Join-Path $data.FullName 'FinEduApp\account.json'
+    $accountFile = Join-Path $data.FullName 'FinEduApp\account.sqlite3'
     if (Test-Path -LiteralPath $accountFile) { Remove-Item -LiteralPath $accountFile }
     $studyFile = Join-Path $data.FullName 'FinEduApp\workspaces\student\learning.sqlite3'
     if (Test-Path -LiteralPath $studyFile) { Remove-Item -LiteralPath $studyFile }

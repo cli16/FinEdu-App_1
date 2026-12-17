@@ -1,8 +1,11 @@
 import asyncio
+import base64
+import hashlib
 import os
 import secrets
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, suppress
+from dataclasses import dataclass, field
 from typing import Literal
 
 import httpx
@@ -11,8 +14,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, StrictBool, field_validator, model_validator
 
-from .accounts import (AccountStore, Auth, InvalidPassword, Locked, Unavailable,
-                       derive_secret_entropy, parse_password)
+from .accounts import (DEMO_ACCOUNTS, AccountStore, AlreadyRegistered, Auth, InvalidPassword,
+                       Locked, RegistrationError, Unavailable, derive_secret_entropy, parse_password)
 from .agent import MAX_GENERATION_REQUESTS, AgentError, Generation, Model, Scheduler, list_models
 from .memory import KIND_LABELS, KINDS, MemoryClient, MemoryFailure, MemoryMCPServer, StorageFailure
 from .study import StudyError, apply_study_ops, read_archive
@@ -20,11 +23,20 @@ from .vault import Vault, dpapi, valid_key
 from .workspace import STORAGE_ERRORS, Workspace
 
 # Account endpoints that answer before a bearer token exists.
-AUTH_FREE = ('/auth/state', '/auth/login')
+AUTH_FREE = ('/auth/state', '/auth/login', '/auth/register')
 # The DeepSeek key has no UI: it comes from the environment and is sealed per account.
 SECRET_ENV = 'FINEDU_DEEPSEEK_KEY'
 PASSWORD_RULE = '密码长度需为 1–128 位，且不含控制字符。'
-ACCOUNT_UNAVAILABLE = '账户数据不可用，请检查本地账户文件。'
+ACCOUNT_UNAVAILABLE = '账户数据不可用，请检查本地账户数据库。'
+
+
+@dataclass
+class AccountContext:
+    key: bytes | None = field(repr=False)
+    load_error: bool
+    sealed: bool
+    workspace: Workspace | None
+    catalog: dict[str, Model] = field(default_factory=dict)
 
 
 class HistoryMessage(BaseModel):
@@ -66,12 +78,7 @@ def create_app(token: str, vault: Vault, transport=None,
     account_lock = asyncio.Lock()
     credential_lock = asyncio.Lock()
     catalog_lock = asyncio.Lock()
-    key: bytes | None = None
-    credential_revision = 0
-    catalog: dict[str, Model] = {}
-    load_error = False
-    sealed = False
-    workspace: Workspace | None = None
+    contexts: dict[str, AccountContext] = {}
 
     async def collect():
         while True:
@@ -80,12 +87,10 @@ def create_app(token: str, vault: Vault, transport=None,
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        nonlocal key, scheduler, pool, workspace
+        nonlocal scheduler, pool
         with ThreadPoolExecutor(max_workers=1, thread_name_prefix='vault') as pool:
             # The DeepSeek key stays sealed until a login supplies the password-derived entropy.
             await asyncio.get_running_loop().run_in_executor(pool, auth.load)
-            if 'student' in auth.records:
-                workspace = Workspace(auth.store.path.parent, auth.records['student']['salt'])
             async with httpx.AsyncClient(transport=transport, trust_env=False,
                                          timeout=httpx.Timeout(10, read=1800),
                                          limits=httpx.Limits(max_connections=MAX_GENERATION_REQUESTS + 1)) as client:
@@ -98,7 +103,7 @@ def create_app(token: str, vault: Vault, transport=None,
                     with suppress(asyncio.CancelledError):
                         await reaper
                     await scheduler.cancel_all()
-                    key = None
+                    contexts.clear()
 
     scheduler: Scheduler
     pool: ThreadPoolExecutor
@@ -137,12 +142,11 @@ def create_app(token: str, vault: Vault, transport=None,
 
     @api.get('/auth/state')
     async def auth_state(request: Request):
-        return auth.state(bearer(request))
+        return await asyncio.get_running_loop().run_in_executor(pool, auth.state, bearer(request))
 
-    async def read_password(request: Request) -> bytes:
+    async def read_password(envelope: bytes) -> bytes:
         # The desktop app wraps the password with DPAPI, so it never crosses the loopback socket
         # in the clear; the envelope is capped at 4096 bytes by the middleware.
-        envelope = await request.body()
         try:
             value = await asyncio.get_running_loop().run_in_executor(
                 pool, lambda: dpapi(envelope, decrypt=True))
@@ -153,7 +157,30 @@ def create_app(token: str, vault: Vault, transport=None,
             raise HTTPException(400, PASSWORD_RULE)
         return text.encode('utf-8')
 
-    def read_secret(password: bytes, salt: bytes) -> tuple[bytes | None, bool]:
+    @api.post('/auth/register', status_code=201)
+    async def register(request: Request):
+        try:
+            data = await request.json()
+            if (not isinstance(data, dict) or set(data) != {'username', 'email', 'password'}
+                    or not all(isinstance(v, str) for v in data.values())):
+                raise ValueError
+            envelope = base64.b64decode(data['password'], validate=True)
+        except (ValueError, RecursionError):
+            raise HTTPException(400, '请检查注册信息。') from None
+        password = await read_password(envelope)
+        username = data['username'].strip()
+        try:
+            await asyncio.get_running_loop().run_in_executor(
+                pool, auth.register, username, data['email'].strip(), password)
+        except AlreadyRegistered as exc:
+            raise HTTPException(409, str(exc)) from None
+        except RegistrationError as exc:
+            raise HTTPException(400, str(exc)) from None
+        except Unavailable:
+            raise HTTPException(503, ACCOUNT_UNAVAILABLE) from None
+        return {'username': username}
+
+    def read_secret(storage: Vault, password: bytes, salt: bytes) -> tuple[bytes | None, bool]:
         """Derive the account entropy, then let the environment variable win or unseal the blob.
 
         The second value tells the caller whether the key is sealed for the next login.
@@ -164,41 +191,67 @@ def create_app(token: str, vault: Vault, transport=None,
             if not valid_key(supplied):
                 raise ValueError('Invalid environment key')
             try:
-                vault.replace(supplied, entropy)
+                storage.replace(supplied, entropy)
             except OSError:
                 # Usable for this session, but the next login needs the variable again.
                 return supplied, False
             return supplied, True
-        value = vault.load(entropy)
+        value = storage.load(entropy)
         return value, value is not None
 
-    async def bind_secret(username: str, password: bytes) -> None:
+    async def drop_context(username: str):
+        contexts.pop(username, None)
+        await asyncio.gather(*(scheduler.cancel(job, shutdown=True) for job in scheduler.jobs.values()
+                               if job.owner == username and job.task))
+
+    async def prune_contexts():
+        active = {name for name, _ in auth.tokens.values()}
+        for name in contexts.keys() - active:
+            await drop_context(name)
+
+    async def bind_secret(username: str, password: bytes, salt: bytes) -> str | None:
         """Seal or unseal the DeepSeek key with entropy derived from the account password."""
-        nonlocal key, load_error, credential_revision, catalog, sealed
-        record = auth.records.get(username)
-        if record is None:
-            return
+        root = auth.store.path.parent
+        profile = None
+        storage = vault
+        if username not in DEMO_ACCOUNTS:
+            # Never use a user-chosen name as a Windows directory component.
+            profile = hashlib.sha256(salt).hexdigest()[:32]
+            root = root / 'profiles' / profile
+            storage = Vault(root / 'secret.dpapi')
         failed = stored = False
         try:
             # PBKDF2, DPAPI and the file all stay on the worker thread.
             value, stored = await asyncio.get_running_loop().run_in_executor(
-                pool, read_secret, password, record['salt'])
+                pool, read_secret, storage, password, salt)
         except (OSError, ValueError):
             value, failed = None, True
         async with credential_lock:
-            if value != key:
-                await scheduler.cancel_all()
-                credential_revision += 1
-                catalog = {}
-            key, load_error, sealed = value, failed, stored
+            await prune_contexts()
+            previous = contexts.get(username)
+            workspace = None if username == 'teacher' else Workspace(root, salt)
+            if previous and previous.workspace and workspace and previous.workspace.entropy == workspace.entropy:
+                workspace = previous.workspace
+            if previous and (previous.key != value or previous.workspace is not workspace):
+                await drop_context(username)
+            # A catalog can be reused only for the very same provider credential.
+            catalog = next((c.catalog for c in contexts.values() if value and c.key == value and c.catalog), {})
+            contexts[username] = AccountContext(value, failed, stored, workspace, catalog)
+        return profile
+
+    def current(request: Request) -> AccountContext:
+        name = auth.username(bearer(request))
+        if not name or name not in contexts:
+            raise HTTPException(401, '请先登录。')
+        return contexts[name]
 
     @api.post('/auth/login')
     async def login(request: Request):
         username = request.query_params.get('username', '')
-        password = await read_password(request)
+        password = await read_password(await request.body())
         async with account_lock:
             try:
-                token = await asyncio.get_running_loop().run_in_executor(
+                token, salt = await asyncio.get_running_loop().run_in_executor(
                     pool, auth.login, username, password)
             except InvalidPassword:
                 raise HTTPException(401, '账号或密码不正确。') from None
@@ -206,42 +259,38 @@ def create_app(token: str, vault: Vault, transport=None,
                 raise HTTPException(429, '登录尝试过多，请稍后再试。') from None
             except Unavailable:
                 raise HTTPException(503, ACCOUNT_UNAVAILABLE) from None
-            await bind_secret(username, password)
-            return {'token': token, 'username': auth.username(token) or username}
+            profile = await bind_secret(username, password, salt)
+            return {'token': token, 'username': username, 'profile': profile}
 
     @api.delete('/auth/logout')
     async def logout(request: Request):
-        nonlocal key, load_error, credential_revision, catalog, sealed
-        auth.logout(bearer(request))
-        async with credential_lock:
-            await scheduler.cancel_all()
-            key, load_error, sealed = None, False, False
-            credential_revision += 1
-            catalog = {}
+        async with account_lock, credential_lock:
+            auth.logout(bearer(request))
+            await prune_contexts()
         return {'authenticated': False}
 
     @api.get('/status')
-    async def status():
+    async def status(request: Request):
         # sealed tells the UI whether the key survives the next login, not just this session.
-        return dict(configured=key is not None, loadError=load_error, stored=sealed)
+        ctx = current(request)
+        return dict(configured=ctx.key is not None, loadError=ctx.load_error, stored=ctx.sealed)
 
     @api.get('/models')
-    async def models():
-        nonlocal catalog
+    async def models(request: Request):
         async with catalog_lock:
-            if not key:
+            ctx = current(request)
+            if not ctx.key:
                 raise HTTPException(409, '请先配置 DeepSeek 密钥。')
-            revision = credential_revision
             try:
                 async with asyncio.timeout(9):
-                    fetched = await list_models(scheduler.client, key)
+                    fetched = await list_models(scheduler.client, ctx.key)
             except AgentError as exc:
                 raise HTTPException(502, str(exc)) from None
             except (TimeoutError, httpx.HTTPError, ValueError):
                 raise HTTPException(502, '无法读取 DeepSeek 模型列表，请刷新重试。') from None
-            if revision != credential_revision:
+            if current(request) is not ctx:
                 raise HTTPException(409, '密钥已变更，请刷新模型列表。')
-            catalog = fetched
+            ctx.catalog = fetched
         return {'models': [
             {'id': m.id, 'name': m.name, 'levels': list(m.levels),
              'defaultLevel': m.default_level, 'limit': m.limit, 'contextWindow': m.context_window}
@@ -249,7 +298,8 @@ def create_app(token: str, vault: Vault, transport=None,
         ]}
 
     def student_workspace(request: Request) -> Workspace:
-        if auth.username(bearer(request)) != 'student' or workspace is None:
+        workspace = current(request).workspace
+        if workspace is None:
             raise HTTPException(403, '仅学生账户可访问学习工作区。')
         return workspace
 
@@ -317,15 +367,16 @@ def create_app(token: str, vault: Vault, transport=None,
             owner = auth.username(bearer(request))
             if not owner:
                 raise HTTPException(401, '请先登录。')
-            if data.mode == 'coach' and owner != 'student':
+            ctx = current(request)
+            if data.mode == 'coach' and ctx.workspace is None:
                 raise HTTPException(403, '仅学生账户可使用学习教练。')
             if data.mode == 'coach' and not data.confirmSend:
                 raise HTTPException(409, '请先确认向模型发送本轮学习资料。')
             if data.mode == 'lesson' and data.workflow and owner != 'teacher':
                 raise HTTPException(403, '仅教师账户可使用备课自动委派。')
-            if not key:
+            if not ctx.key:
                 raise HTTPException(409, '请先配置 DeepSeek 密钥。')
-            model = catalog.get(data.model)
+            model = ctx.catalog.get(data.model)
             if model is None:
                 raise HTTPException(409, '所选模型不可用，请刷新模型列表。')
             # 'none' is only an internal fallback when the provider lists no levels.
@@ -336,11 +387,11 @@ def create_app(token: str, vault: Vault, transport=None,
                 raise HTTPException(422, '对话上下文过长，请新建对话。')
             try:
                 return scheduler.submit(
-                    key, data.mode, data.prompt,
+                    ctx.key, data.mode, data.prompt,
                     Generation(model.id, data.effort, model.limit),
                     history=[{'role': m.role, 'content': m.content} for m in data.history],
                     workflow=data.workflow,
-                    owner=owner, workspace=workspace if owner == 'student' else None).view()
+                    owner=owner, workspace=ctx.workspace).view()
             except asyncio.QueueFull:
                 raise HTTPException(429, '任务队列已满，请等待或取消其他任务。') from None
 

@@ -6,4 +6,6 @@ __pycache__/
 .vs/
 .env*
 *.dpapi
+account.sqlite3*
+account.json
 *.user

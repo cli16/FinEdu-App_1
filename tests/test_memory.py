@@ -384,7 +384,7 @@ class MemoryApiTests(unittest.IsolatedAsyncioTestCase):
                                                           'message': {'content': text, 'reasoning_content': 'x'}}]})
 
         api = create_app('test', Vault(self.root / 'test.dpapi'), httpx.MockTransport(provider),
-                         AccountStore(self.root / 'account.json'))
+                         AccountStore(self.root / 'account.sqlite3'))
         self.lifespan = api.router.lifespan_context(api)
         await self.lifespan.__aenter__()
         self.client = httpx.AsyncClient(base_url='http://test', transport=httpx.ASGITransport(app=api),

@@ -41,7 +41,25 @@ if errorlevel 1 goto pip_failed
 rem --- 4. Build the desktop app when the Release executable is missing, and ---
 rem ---    run an incremental build on every start so source changes are picked up. ---
 set "DOTNET=dotnet"
-if exist ".tools\sdk\dotnet.exe" set "DOTNET=.tools\sdk\dotnet.exe"
+set "SAVED_TEMP=%TEMP%"
+set "SAVED_TMP=%TMP%"
+if exist ".tools\sdk\dotnet.exe" (
+    set "DOTNET=.tools\sdk\dotnet.exe"
+    set "DOTNET_CLI_HOME=%~dp0.tools\home"
+    set "NUGET_PACKAGES=%~dp0.tools\nuget\packages"
+    set "NUGET_HTTP_CACHE_PATH=%~dp0.tools\nuget\http-cache"
+    set "NUGET_SCRATCH=%~dp0.tools\nuget\scratch"
+    set "DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1"
+    set "DOTNET_CLI_TELEMETRY_OPTOUT=1"
+    set "DOTNET_NOLOGO=1"
+    if not exist "%~dp0.tools\home" mkdir "%~dp0.tools\home" >nul 2>&1
+    if not exist "%~dp0.tools\nuget\packages" mkdir "%~dp0.tools\nuget\packages" >nul 2>&1
+    if not exist "%~dp0.tools\nuget\http-cache" mkdir "%~dp0.tools\nuget\http-cache" >nul 2>&1
+    if not exist "%~dp0.tools\nuget\scratch" mkdir "%~dp0.tools\nuget\scratch" >nul 2>&1
+    if not exist "%~dp0.tools\temp" mkdir "%~dp0.tools\temp" >nul 2>&1
+    set "TEMP=%~dp0.tools\temp"
+    set "TMP=%~dp0.tools\temp"
+)
 if exist "%APP%" goto incremental_build
 echo Building desktop\FinEduApp.csproj ^(Release^) ...
 "%DOTNET%" build desktop\FinEduApp.csproj -c Release
@@ -58,6 +76,8 @@ if exist "%APP%" goto app_ready
 goto build_failed
 
 :app_ready
+set "TEMP=%SAVED_TEMP%"
+set "TMP=%SAVED_TMP%"
 rem --- 5. Warn early when the .NET 8 Desktop Runtime cannot be found. ---
 call :check_runtime
 
@@ -76,6 +96,13 @@ py -3 -E -s -c "import sys, venv, ensurepip; raise SystemExit(0 if sys.version_i
 if not errorlevel 1 (
     set "BASE=py -3"
     exit /b 0
+)
+if exist "%PY%" (
+    "%PY%" -E -s -c "import sys; raise SystemExit(0 if sys.version_info >= (3, 11) else 1)" >nul 2>&1
+    if not errorlevel 1 (
+        set "BASE=%PY%"
+        exit /b 0
+    )
 )
 exit /b 1
 

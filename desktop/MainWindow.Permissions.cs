@@ -13,7 +13,7 @@ public partial class MainWindow
     private void TogglePermissions(object sender, RoutedEventArgs e)
     {
         if (PermissionMenu.IsVisible) { ClosePermissions(); return; }
-        if (mode.Code == "coach" && service.Username == "student") PermissionMenu.Open(Access);
+        if (mode.Code == "coach" && ActiveStudent) PermissionMenu.Open(Access);
     }
 
     private void ClosePermissions() => PermissionMenu.Visibility = Visibility.Collapsed;
@@ -33,7 +33,7 @@ public partial class MainWindow
 
     private void SetPermissions(CoachAccess access)
     {
-        if (!PermissionMenu.IsVisible || mode.Code != "coach" || service.Username != "student") return;
+        if (!PermissionMenu.IsVisible || mode.Code != "coach" || !ActiveStudent) return;
         ClosePermissions();
         CancelSend();
         if (CoachEntry is { } entry)
@@ -49,7 +49,7 @@ public partial class MainWindow
 
     private void RenderAccess()
     {
-        bool available = mode.Code == "coach" && activeAccount == "student" && service.Username == "student";
+        bool available = mode.Code == "coach" && ActiveStudent;
         PermissionPill.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
         if (!available) return;
         var access = Access;
@@ -66,13 +66,13 @@ public partial class MainWindow
     }
 
     // Consent is single-use and only valid for the exact request displayed in this conversation.
-    private sealed record SendRequest(Entry? Conversation, string Prompt, ModelInfo Model, string Effort,
+    private sealed record SendRequest(string? Owner, Entry? Conversation, string Prompt, ModelInfo Model, string Effort,
         bool Workflow, int HistoryCount);
     private SendRequest? pendingSend;
     private ArchiveDraft[]? displayedDrafts;
 
     private bool MatchesSend(SendRequest request) =>
-        activeAccount == "student" && service.Username == "student" && mode.Code == "coach" &&
+        ActiveStudent && request.Owner == activeAccount && mode.Code == "coach" &&
         TaskArea.IsVisible && Selected == request.Conversation && Prompt.Text == request.Prompt &&
         selectedModel == request.Model && selectedEffort == request.Effort &&
         ModelSelector.Delegating == request.Workflow;
@@ -85,8 +85,8 @@ public partial class MainWindow
         RefreshInput();
     }
 
-    private Entry? CoachEntry => activeAccount == "student" && service.Username == "student" &&
-        mode.Code == "coach" && Selected is { Owner: "student", Mode.Code: "coach", Dropped: false } entry
+    private Entry? CoachEntry => ActiveStudent && mode.Code == "coach" &&
+        Selected is { Mode.Code: "coach", Dropped: false } entry && entry.Owner == activeAccount
             ? entry : null;
 
     private void ResizeDraft(object sender, SizeChangedEventArgs e)
@@ -199,6 +199,7 @@ public partial class MainWindow
 
     private async void SaveDecision(Entry entry, bool approve, bool automatic)
     {
+        if (!ActiveStudent || entry.Owner != activeAccount || entry.Dropped || entry.DecidingDraft) return;
         entry.DecidingDraft = true;
         entry.AutomaticSave = automatic;
         entry.DraftResult = automatic ? "正在自动保存学习档案…" : null;

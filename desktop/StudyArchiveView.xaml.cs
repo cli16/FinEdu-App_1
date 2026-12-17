@@ -28,8 +28,10 @@ public partial class StudyArchiveView : UserControl
     private static readonly Brush ActiveTabBrush = Hex("#E3F2EF");
 
     private readonly Dictionary<string, Button> tabButtons = new();
-    private readonly string archiveDir;
+    private string? owner;
+    private string? archiveDir;
     private Backend? service;
+    private bool Current => service is { IsStudent: true, AuthLost: false } && owner == service.Username;
     private CancellationTokenSource? closed;
     private StudyArchiveSnapshot? snapshot;
     private string activeTab = "profile";
@@ -41,12 +43,14 @@ public partial class StudyArchiveView : UserControl
     public event Action? Back;
     internal event Action<bool>? ReminderChanged;
     internal void SetReminder(bool enabled) => ReminderSwitch.IsChecked = enabled;
-    private void ToggleReminder(object sender, RoutedEventArgs e) => ReminderChanged?.Invoke(ReminderSwitch.IsChecked == true);
+    private void ToggleReminder(object sender, RoutedEventArgs e)
+    {
+        if (Current) ReminderChanged?.Invoke(ReminderSwitch.IsChecked == true);
+    }
 
     public StudyArchiveView()
     {
         InitializeComponent();
-        archiveDir = ResolveArchiveDirectory();
         tabButtons["skill"] = TabSkill;
         tabButtons["profile"] = TabProfile;
         tabButtons["plan"] = TabPlan;
@@ -65,6 +69,8 @@ public partial class StudyArchiveView : UserControl
         closed = CancellationTokenSource.CreateLinkedTokenSource(lifetime);
         var version = ++loadVersion;
         service = backend;
+        owner = backend.Username;
+        archiveDir = Path.Combine(backend.AccountRoot, "workspaces", "student", "study-coach");
         snapshot = null;
         activeTab = "profile";
         busy = false;
@@ -88,6 +94,15 @@ public partial class StudyArchiveView : UserControl
         busy = false;
         exporting = false;
         service = null;
+        owner = archiveDir = null;
+        if (snapshot != null)
+        {
+            ProfileBody.Text = PlanBody.Text = ProgressSummary.Text = "";
+            ProgressTasks.Items.Clear();
+            MasteryList.Items.Clear();
+            MistakeList.Items.Clear();
+            ReportList.Items.Clear();
+        }
         snapshot = null;
         activeTab = "profile";
         HideReportPreview();
@@ -120,6 +135,7 @@ public partial class StudyArchiveView : UserControl
 
     private void OpenFolderClick(object sender, RoutedEventArgs e)
     {
+        if (!Current || archiveDir == null) return;
         try
         {
             Directory.CreateDirectory(archiveDir);
@@ -135,7 +151,7 @@ public partial class StudyArchiveView : UserControl
     {
         var cts = closed;
         var backend = service;
-        if (busy || cts == null || backend == null || version != loadVersion) return;
+        if (busy || cts == null || backend == null || version != loadVersion || !Current) return;
         var token = cts.Token;
         busy = true;
         RefreshButton.IsEnabled = false;
@@ -146,7 +162,7 @@ public partial class StudyArchiveView : UserControl
         try
         {
             var data = await backend.StudyArchive(token);
-            if (version != loadVersion || token.IsCancellationRequested) return;
+            if (version != loadVersion || token.IsCancellationRequested || !Current) return;
             snapshot = data ?? throw new ServiceError("学习档案返回为空。");
             RenderAll();
             ShowTab(initial ? DefaultTab(snapshot) : activeTab);
@@ -201,6 +217,7 @@ public partial class StudyArchiveView : UserControl
     /// <summary>Shows the weekly report inside the archive view; never opens another window.</summary>
     private void ViewReport(StudyReport report)
     {
+        if (!Current || snapshot?.Reports?.Any(item => ReferenceEquals(item, report)) != true) return;
         var week = report.Week ?? "";
         if (week.Length == 0) return;
         SkillPage.Visibility = Visibility.Collapsed;
@@ -234,7 +251,7 @@ public partial class StudyArchiveView : UserControl
 
     private async Task ExportAsync(string folder, string name, string format, Button button, Func<byte[]> build)
     {
-        if (busy || exporting || closed == null || service?.Username != "student" || service.AuthLost) return;
+        if (busy || exporting || closed == null || archiveDir == null || !Current || !button.IsVisible) return;
         var version = loadVersion;
         var token = closed.Token;
         var dir = Path.Combine(archiveDir, folder);
@@ -242,6 +259,7 @@ public partial class StudyArchiveView : UserControl
         var replace = File.Exists(path);
         if (replace && MessageBox.Show(Window.GetWindow(this), $"要替换已有的 {name} 吗？", "确认覆盖",
             MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+        if (version != loadVersion || token.IsCancellationRequested || !Current) return;
         exporting = true;
         RefreshButton.IsEnabled = false;
         button.IsEnabled = false;
@@ -249,13 +267,13 @@ public partial class StudyArchiveView : UserControl
         try
         {
             var bytes = await Task.Run(build, token);
-            if (version != loadVersion || token.IsCancellationRequested) return;
+            if (version != loadVersion || token.IsCancellationRequested || !Current) return;
             Directory.CreateDirectory(dir);
             var temp = Path.Combine(dir, Guid.NewGuid().ToString("N") + ".tmp");
             try
             {
                 await File.WriteAllBytesAsync(temp, bytes, token);
-                if (version != loadVersion || token.IsCancellationRequested || service?.Username != "student" || service.AuthLost) return;
+                if (version != loadVersion || token.IsCancellationRequested || !Current) return;
                 File.Move(temp, path, replace);
             }
             finally { File.Delete(temp); }
@@ -522,16 +540,6 @@ public partial class StudyArchiveView : UserControl
     }
 
     // ---------------------------------------------------------------- small helpers
-
-    private static string ResolveArchiveDirectory()
-    {
-        // Same root the backend uses for the account store: %LOCALAPPDATA%\FinEduApp.
-        var env = Environment.GetEnvironmentVariable("LOCALAPPDATA");
-        var data = !string.IsNullOrWhiteSpace(env)
-            ? env
-            : Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        return Path.Combine(data, "FinEduApp", "workspaces", "student", "study-coach");
-    }
 
     private static Brush Hex(string value) => new SolidColorBrush((Color)ColorConverter.ConvertFromString(value));
 

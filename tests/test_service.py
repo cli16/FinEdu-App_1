@@ -59,7 +59,7 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         self.folder = tempfile.TemporaryDirectory()
         self.addCleanup(self.folder.cleanup)
-        self.account_path = Path(self.folder.name) / 'account.json'
+        self.account_path = Path(self.folder.name) / 'account.sqlite3'
         self.vault = MemoryVault()
         self.key = KEY
         self.requests = []
@@ -500,7 +500,7 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
                 raise AssertionError('replace must not run')
 
         api = create_app('test-session', BrokenVault(), httpx.MockTransport(None),
-                         AccountStore(Path(self.folder.name) / 'other.json'))
+                         AccountStore(Path(self.folder.name) / 'other.sqlite3'))
         async with api.router.lifespan_context(api):
             async with httpx.AsyncClient(base_url='http://test', transport=httpx.ASGITransport(app=api),
                                          headers=SESSION) as client:
