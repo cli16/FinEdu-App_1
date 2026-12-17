@@ -16,6 +16,39 @@ public partial class ModelMenu : UserControl
     internal event Action<string>? EffortPicked;
     internal event Action? ResetRequested;
     internal event Action? RefreshRequested;
+    internal event Action<bool>? DelegationChanged;
+    internal event Action? WorkflowRequested;
+    internal bool Delegating => AutoDelegate.IsChecked == true;
+
+    private bool restoringDelegation;
+    internal void SetDelegation(bool enabled)
+    {
+        restoringDelegation = true;
+        try { AutoDelegate.IsChecked = enabled; }
+        finally { restoringDelegation = false; }
+    }
+
+    internal void ShowDelegation(bool available, bool lesson, bool executing, int running, bool hasSteps)
+    {
+        WorkflowSettings.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
+        AutoDelegate.IsEnabled = !executing;
+        WorkflowLink.Visibility = hasSteps ? Visibility.Visible : Visibility.Collapsed;
+        PillWorkflow.Visibility = available && Delegating ? Visibility.Visible : Visibility.Collapsed;
+        PillWorkflow.Text = running > 1 ? $"{running} 个并行中" : "子代理";
+        WorkflowCost.ToolTip = lesson ? "只发送本次备课要求，不携带历史对话或学生档案。"
+            : "子代理接收当前问题和对话上下文，不直接读写学习档案或记忆。";
+    }
+
+    private void ToggleDelegation(object sender, RoutedEventArgs e)
+    {
+        if (!restoringDelegation) DelegationChanged?.Invoke(Delegating);
+    }
+
+    private void ShowWorkflow(object sender, RoutedEventArgs e)
+    {
+        Close();
+        WorkflowRequested?.Invoke();
+    }
 
     private ModelInfo[] models = [];
     private ModelInfo? selected;

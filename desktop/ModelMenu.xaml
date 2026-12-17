@@ -81,6 +81,8 @@
                            TextTrimming="CharacterEllipsis" Text="选择模型" VerticalAlignment="Center"/>
                 <TextBlock x:Name="PillEffort" FontSize="12.5" FontWeight="SemiBold" Foreground="{StaticResource Teal}"
                            Margin="8,0,0,0" VerticalAlignment="Center" Visibility="Collapsed"/>
+                <TextBlock x:Name="PillWorkflow" FontSize="12" Foreground="{StaticResource Teal}"
+                           Margin="8,0,0,0" VerticalAlignment="Center" Visibility="Collapsed"/>
                 <TextBlock Style="{StaticResource Chevron}" Text="&#xE70D;" Margin="7,1,0,0"/>
             </StackPanel>
         </Button>
@@ -118,6 +120,41 @@
                                 <TextBlock Grid.Column="2" Style="{StaticResource Chevron}" Text="&#xE76C;"/>
                             </Grid>
                         </Button>
+                        <StackPanel x:Name="WorkflowSettings" Visibility="Collapsed">
+                            <CheckBox x:Name="AutoDelegate" Cursor="Hand" Checked="ToggleDelegation" Unchecked="ToggleDelegation"
+                                      AutomationProperties.Name="子代理自动委派" HorizontalAlignment="Stretch">
+                                <CheckBox.Template>
+                                    <ControlTemplate TargetType="CheckBox">
+                                        <Border x:Name="Row" Background="Transparent" CornerRadius="8" Padding="10,7">
+                                            <Grid>
+                                                <TextBlock Text="子代理" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                                <Border x:Name="Track" Width="34" Height="19" CornerRadius="10"
+                                                        HorizontalAlignment="Right" Background="#98A9AF" Padding="3">
+                                                    <Ellipse x:Name="Thumb" Width="13" Height="13" Fill="White" HorizontalAlignment="Left"/>
+                                                </Border>
+                                            </Grid>
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter TargetName="Row" Property="Background" Value="#F1F7F6"/>
+                                            </Trigger>
+                                            <Trigger Property="IsChecked" Value="True">
+                                                <Setter TargetName="Track" Property="Background" Value="{StaticResource Teal}"/>
+                                                <Setter TargetName="Thumb" Property="HorizontalAlignment" Value="Right"/>
+                                            </Trigger>
+                                            <Trigger Property="IsEnabled" Value="False">
+                                                <Setter TargetName="Row" Property="Opacity" Value="0.6"/>
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </CheckBox.Template>
+                            </CheckBox>
+                            <TextBlock x:Name="WorkflowCost" Margin="10,0,10,4" FontSize="12" Foreground="{StaticResource Muted}"
+                                       TextWrapping="Wrap" Text="主对话按需委派，最多 8 个子代理、10 次请求，可能额外计费。"/>
+                            <TextBlock x:Name="WorkflowLink" Margin="10,2,10,4" Visibility="Collapsed">
+                                <Hyperlink Click="ShowWorkflow" Foreground="{StaticResource Teal}">查看工作流</Hyperlink>
+                            </TextBlock>
+                        </StackPanel>
                         <Border Height="1" Background="{StaticResource Line}" Margin="8,5"/>
                         <Button x:Name="ResetRow" Style="{StaticResource MenuRow}" Click="ResetPicked"
                                 AutomationProperties.AutomationId="ResetDefault" AutomationProperties.Name="恢复默认">

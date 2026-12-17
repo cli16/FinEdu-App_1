@@ -5,6 +5,94 @@
         <SolidColorBrush x:Key="Muted" Color="#5B727B"/>
         <SolidColorBrush x:Key="Teal" Color="#006C63"/>
         <SolidColorBrush x:Key="Line" Color="#DCE5E6"/>
+        <SolidColorBrush x:Key="ScrollIdle" Color="#9EB7B6"/>
+        <SolidColorBrush x:Key="ScrollHover" Color="#57958F"/>
+        <SolidColorBrush x:Key="ScrollDrag" Color="#00786D"/>
+        <ControlTemplate x:Key="ScrollPage" TargetType="RepeatButton">
+            <Border Background="Transparent"/>
+        </ControlTemplate>
+        <ControlTemplate x:Key="ScrollGrip" TargetType="Thumb">
+            <!-- Keep the entire lane draggable. Only the two painted layers change on hover. -->
+            <Grid Background="Transparent">
+                <Border x:Name="Rest" Width="4" Margin="0,2" CornerRadius="2" Background="{DynamicResource ScrollIdle}"/>
+                <Border x:Name="Active" Width="8" Margin="0,2" CornerRadius="4" Opacity="0" Background="{DynamicResource ScrollHover}"/>
+            </Grid>
+            <ControlTemplate.Triggers>
+                <DataTrigger Binding="{Binding Orientation, RelativeSource={RelativeSource AncestorType=ScrollBar}}" Value="Horizontal">
+                    <Setter TargetName="Rest" Property="Width" Value="Auto"/>
+                    <Setter TargetName="Rest" Property="Height" Value="4"/>
+                    <Setter TargetName="Rest" Property="Margin" Value="2,0"/>
+                    <Setter TargetName="Active" Property="Width" Value="Auto"/>
+                    <Setter TargetName="Active" Property="Height" Value="8"/>
+                    <Setter TargetName="Active" Property="Margin" Value="2,0"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=ScrollBar}}" Value="True">
+                    <Setter TargetName="Active" Property="Opacity" Value="1"/>
+                </DataTrigger>
+                <MultiDataTrigger>
+                    <MultiDataTrigger.Conditions>
+                        <Condition Binding="{Binding Source={x:Static SystemParameters.ClientAreaAnimation}}" Value="True"/>
+                        <Condition Binding="{Binding IsMouseOver, RelativeSource={RelativeSource AncestorType=ScrollBar}}" Value="True"/>
+                    </MultiDataTrigger.Conditions>
+                    <MultiDataTrigger.EnterActions>
+                        <BeginStoryboard><Storyboard>
+                            <DoubleAnimation Storyboard.TargetName="Active" Storyboard.TargetProperty="Opacity" From="0" To="1" Duration="0:0:0.12" FillBehavior="Stop"/>
+                        </Storyboard></BeginStoryboard>
+                    </MultiDataTrigger.EnterActions>
+                    <MultiDataTrigger.ExitActions>
+                        <BeginStoryboard><Storyboard>
+                            <DoubleAnimation Storyboard.TargetName="Active" Storyboard.TargetProperty="Opacity" From="1" To="0" Duration="0:0:0.18" FillBehavior="Stop"/>
+                        </Storyboard></BeginStoryboard>
+                    </MultiDataTrigger.ExitActions>
+                </MultiDataTrigger>
+                <Trigger Property="IsDragging" Value="True">
+                    <Setter TargetName="Active" Property="Opacity" Value="1"/>
+                    <Setter TargetName="Active" Property="Background" Value="{DynamicResource ScrollDrag}"/>
+                </Trigger>
+            </ControlTemplate.Triggers>
+        </ControlTemplate>
+        <ControlTemplate x:Key="ScrollLane" TargetType="ScrollBar">
+            <Grid Background="Transparent" SnapsToDevicePixels="True">
+                <Track x:Name="PART_Track" IsDirectionReversed="True" Orientation="{TemplateBinding Orientation}">
+                    <Track.DecreaseRepeatButton>
+                        <RepeatButton x:Name="Before" Focusable="False" Template="{StaticResource ScrollPage}" Command="ScrollBar.PageUpCommand"/>
+                    </Track.DecreaseRepeatButton>
+                    <Track.Thumb>
+                        <Thumb Template="{StaticResource ScrollGrip}"/>
+                    </Track.Thumb>
+                    <Track.IncreaseRepeatButton>
+                        <RepeatButton x:Name="After" Focusable="False" Template="{StaticResource ScrollPage}" Command="ScrollBar.PageDownCommand"/>
+                    </Track.IncreaseRepeatButton>
+                </Track>
+            </Grid>
+            <ControlTemplate.Triggers>
+                <Trigger Property="Orientation" Value="Horizontal">
+                    <Setter TargetName="PART_Track" Property="IsDirectionReversed" Value="False"/>
+                    <Setter TargetName="Before" Property="Command" Value="ScrollBar.PageLeftCommand"/>
+                    <Setter TargetName="After" Property="Command" Value="ScrollBar.PageRightCommand"/>
+                </Trigger>
+                <Trigger Property="IsEnabled" Value="False">
+                    <Setter TargetName="PART_Track" Property="Visibility" Value="Hidden"/>
+                </Trigger>
+            </ControlTemplate.Triggers>
+        </ControlTemplate>
+        <Style TargetType="ScrollBar">
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Source={x:Static SystemParameters.HighContrast}}" Value="False">
+                    <Setter Property="Template" Value="{StaticResource ScrollLane}"/>
+                    <Setter Property="Width" Value="14"/>
+                    <Setter Property="Height" Value="Auto"/>
+                </DataTrigger>
+                <MultiDataTrigger>
+                    <MultiDataTrigger.Conditions>
+                        <Condition Binding="{Binding Source={x:Static SystemParameters.HighContrast}}" Value="False"/>
+                        <Condition Binding="{Binding Orientation, RelativeSource={RelativeSource Self}}" Value="Horizontal"/>
+                    </MultiDataTrigger.Conditions>
+                    <Setter Property="Width" Value="Auto"/>
+                    <Setter Property="Height" Value="14"/>
+                </MultiDataTrigger>
+            </Style.Triggers>
+        </Style>
         <Style TargetType="Button">
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="BorderBrush" Value="{StaticResource Line}"/>

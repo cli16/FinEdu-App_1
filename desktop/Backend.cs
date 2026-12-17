@@ -23,7 +23,7 @@ internal record ModelInfo(string Id, string Name, string[] Levels, string? Defau
         return Levels.FirstOrDefault() ?? "none";
     }
 }
-internal record WorkflowStep(string Role, string State, string Result, string Task)
+internal record WorkflowStep(string Role, string State, string Result, string Task, int[]? DependsOn = null)
 {
     public string Title => Role switch
     {

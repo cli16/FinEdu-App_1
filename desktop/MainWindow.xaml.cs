@@ -13,7 +13,10 @@ using System.Windows.Threading;
 
 namespace FinEduApp;
 
-internal record Mode(string Code, string Name, string Question, string Example, bool TeacherOnly = false, bool StudentOnly = false);
+internal record Mode(string Code, string Name, string Question, string Example, bool TeacherOnly = false, bool StudentOnly = false)
+{
+    public string DisplayName(string? owner) => Code == "tutor" && owner == "teacher" ? "备课讨论" : Name;
+}
 
 internal sealed class ChatMessage(string role, string text, string state = "normal") : INotifyPropertyChanged
 {
@@ -55,7 +58,7 @@ internal sealed class Entry(Mode mode, string prompt, string? owner) : INotifyPr
     /// <summary>Local files produced for a completed quiz job ("text + file delivery").</summary>
     public DeliveryPackage? Delivery { get; set; }
     public string Title => !string.IsNullOrWhiteSpace(customTitle) ? customTitle! : Prompt.ReplaceLineEndings(" ");
-    public string Caption { get; } = $"{mode.Name} · {DateTime.Now:HH:mm}";
+    public string Caption { get; } = $"{mode.DisplayName(owner)} · {DateTime.Now:HH:mm}";
     public JobInfo Info => info;
     public WorkflowStep[]? LastWorkflow { get; private set; }
     public bool AutoDelegate { get; set; }
@@ -99,11 +102,11 @@ public partial class MainWindow : Window
     private const int MaxHistoryChars = 20000;
 
     private static readonly Mode[] Options = [
-        new("tutor", "知识答疑", "你想弄懂什么？", "请用初中生能理解的例子，解释单利与复利的区别，并用 1000 元、年利率 3% 演示三年后的结果。"),
+        new("tutor", "备课讨论", "想讨论哪节课？", "准备给初二学生讲一次函数。怎样用一个生活情境导入，让学生自己发现两个量之间的关系？", TeacherOnly: true),
+        new("coach", "学习教练", "今天想弄懂什么？", "请用初中生能理解的例子，解释单利与复利的区别，并用 1000 元、年利率 3% 演示三年后的结果。", StudentOnly: true),
         new("lesson", "备课设计", "这节课要教什么？", "为高一学生设计一节 45 分钟的概率入门课，以抽签游戏导入，包含分组活动和随堂评价。", TeacherOnly: true),
         new("quiz", "练习生成", "想练习哪些知识点？", "为初二学生设计 5 道一次函数练习题，难度递增，包含一道生活应用题，答案与题目分开。"),
         new("review", "作业点评", "贴入原题和学生的作答", "原题：解方程 2(x - 3) = 8。学生作答：2x - 3 = 8，所以 x = 5.5。请指出出错步骤，并提供一道巩固练习。"),
-        new("coach", "学习教练", "今天想怎么学？", "【目标诊断】我的目标是提高初二数学成绩；每周可学 5 小时；目前函数和几何比较薄弱，请先出 5 道诊断题。", StudentOnly: true)
     ];
     private readonly Backend service;
     private readonly CancellationTokenSource lifetime = new();
@@ -123,9 +126,11 @@ public partial class MainWindow : Window
     private string? activeAccount;
     private Mode mode = Options[0];
     private Entry? Selected => History.SelectedItem as Entry;
-
-    /// <summary>知识答疑与学习教练都是多轮对话模式。</summary>
+    private bool LessonDiscussion => teacher && mode.Code == "tutor";
+    /// <summary>教师备课讨论与学生学习教练都是多轮对话模式。</summary>
     private bool Conversational => mode.Code is "tutor" or "coach";
+    private bool WorkflowAvailable => activeAccount != null && CanShow(mode) &&
+        (Conversational || mode.Code == "lesson");
     /// <summary>True when the composer is asking a follow-up inside the selected conversation.</summary>
     private bool Following => Conversational && Selected is { IsConversation: true };
     private bool FollowingActive => Conversational && Selected is { IsConversation: true, Active: true };
@@ -141,11 +146,14 @@ public partial class MainWindow : Window
         Study.PreviewChanged += text => StudyPreview.Text = text;
         Study.Back += ShowTasks;
         Archive.Back += ShowTasks;
-        Workflow.Changed += () =>
+        ModelSelector.DelegationChanged += enabled =>
         {
-            if (Selected is { IsConversation: true } entry) entry.AutoDelegate = Workflow.Auto;
+            if (WorkflowAvailable && Selected is { } entry && entry.Mode == mode && entry.Owner == activeAccount)
+                entry.AutoDelegate = enabled;
+            if (!enabled) Workflow.Visibility = Visibility.Collapsed;
             RefreshWorkflow();
         };
+        ModelSelector.WorkflowRequested += () => Workflow.Visibility = Visibility.Visible;
         Workflow.StopRequested += StopJob;
         History.PreviewMouseLeftButtonDown += (_, _) => ShowTasks();
         foreach (var button in new[] { NewTaskButton, Account, Settings })
@@ -348,7 +356,7 @@ public partial class MainWindow : Window
         if (activeAccount != service.Username)
         {
             History.SelectedItem = null;
-            Workflow.SetConversation(false);
+            ModelSelector.SetDelegation(false);
             Workflow.Visibility = Visibility.Collapsed;
             Prompt.Clear();
         }
@@ -358,7 +366,7 @@ public partial class MainWindow : Window
         Study.Connect(activeAccount == "student" ? service : null, lifetime.Token);
         if (!CanShow(mode))
         {
-            TutorMode.IsChecked = true;
+            (teacher ? TutorMode : CoachMode).IsChecked = true;
             Prompt.Clear();
         }
 
@@ -562,7 +570,6 @@ public partial class MainWindow : Window
         BrandRow.Margin = new Thickness(Lerp(3, 0), 0, 0, 0);
         SidebarFooter.Margin = new Thickness(inset, 20, inset, Lerp(16, 24));
         NewTaskButton.Margin = new Thickness(0, Lerp(18, 28), 0, Lerp(0, 26));
-        StudyButton.Margin = new Thickness(0, Lerp(18, 0), 0, 18);
         NewTaskButton.Height = Lerp(44, newTaskHeight);
         Account.Height = Lerp(44, accountHeight);
         Settings.Height = Lerp(44, settingsHeight);
@@ -610,7 +617,7 @@ public partial class MainWindow : Window
         if (previous != index)
         {
             Workflow.Visibility = Visibility.Collapsed;
-            Workflow.SetConversation(Selected?.Mode == mode && Selected.AutoDelegate);
+            ModelSelector.SetDelegation(Selected?.Mode == mode && Selected.AutoDelegate);
         }
         // Picking another mode starts a task of that mode: do not keep an entry of the old mode
         // selected (its result would otherwise stay on screen while the composer targets the new mode).
@@ -654,13 +661,18 @@ public partial class MainWindow : Window
     {
         ShowTasks();
         History.SelectedItem = null;
-        Workflow.SetConversation(false);
+        ModelSelector.SetDelegation(false);
         UpdateComposer();
         Render();
         ClearInput(sender, e);
     }
     private void ClearInput(object sender, RoutedEventArgs e) { Prompt.Clear(); Prompt.Focus(); }
-    private void UseExample(object sender, RoutedEventArgs e) { Prompt.Text = mode.Example; Prompt.Focus(); Prompt.CaretIndex = Prompt.Text.Length; }
+    private void UseExample(object sender, RoutedEventArgs e)
+    {
+        Prompt.Text = mode.Example;
+        Prompt.Focus();
+        Prompt.CaretIndex = Prompt.Text.Length;
+    }
     private void UseChatExample(object sender, RoutedEventArgs e)
     {
         Prompt.Text = (string)((Button)sender).Content;
@@ -698,22 +710,14 @@ public partial class MainWindow : Window
 
     private void PromptChanged(object sender, TextChangedEventArgs e) => RefreshInput();
 
-    private void ToggleWorkflow(object sender, RoutedEventArgs e)
-    {
-        if (!Conversational || !CanShow(mode)) return;
-        Workflow.Visibility = Workflow.IsVisible ? Visibility.Collapsed : Visibility.Visible;
-        RefreshWorkflow();
-    }
-
     private void RefreshWorkflow()
     {
-        bool available = Conversational && CanShow(mode) && activeAccount != null;
-        WorkflowButton.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
+        bool available = WorkflowAvailable;
         var entry = available && Selected?.Owner == activeAccount && Selected?.Mode == mode ? Selected : null;
         bool executing = entry is { Active: true, Info.Steps.Length: > 0 };
         Workflow.ShowRun(entry?.LastWorkflow, executing);
-        WorkflowButton.Content = executing ? "子代理 · 执行中" :
-            Workflow.Auto ? "自动委派 · 最多 10 次请求" : "子代理";
+        var running = executing ? entry!.Info.Steps!.Count(s => s.State == "running") : 0;
+        ModelSelector.ShowDelegation(available, mode.Code == "lesson", executing, running, entry?.LastWorkflow != null);
     }
 
     private void UpdateComposer()
@@ -730,11 +734,12 @@ public partial class MainWindow : Window
         ChatWelcomeTitle.Visibility = coach ? Visibility.Collapsed : Visibility.Visible;
         CoachWelcomeTitle.Visibility = CoachWelcomeSub.Visibility = coach ? Visibility.Visible : Visibility.Collapsed;
         StudyArchiveButton.Visibility = coach && activeAccount == "student" ? Visibility.Visible : Visibility.Collapsed;
-        Question.Text = Following ? "你想继续追问什么？" : mode.Question;
+        Question.Text = Following ? "你想继续追问什么？" : LessonDiscussion ? "想讨论哪节课？" : mode.Question;
         if (activeAccount == "student" && mode.Code == "review")
             Question.Text = "贴入原题和作答 · 每 5 次成绩自动调用 AI 评价";
         Hint.Text = coach
-            ? (Following ? "继续追问…" : "和教练说你的学习目标，或粘贴你的作答…")
+            ? (Following ? "继续追问…" : "直接提问、粘贴作答，或说说你的学习目标…")
+            : LessonDiscussion ? (Following ? "继续讨论这节课…" : "输入年级、课题或想讨论的教学问题…")
             : tutor ? (Following ? "继续追问…" : "输入你的问题…") : "例如：" + mode.Example;
         Example.Visibility = Following ? Visibility.Collapsed : Visibility.Visible;
         Run.Style = (Style)FindResource(conversation ? "ChatSend" : "Primary");
@@ -770,7 +775,7 @@ public partial class MainWindow : Window
         if (entries.Count(x => x.Active) >= MaxActiveTasks) { MessageBox.Show(this, "队列已满，请稍后再提交。"); return; }
 
         ChatTurn[] history = followUp ? BuildHistory(Selected!) : [];
-        bool workflow = Conversational && Workflow.Auto;
+        bool workflow = WorkflowAvailable && ModelSelector.Delegating;
         Entry entry;
         if (followUp)
         {
@@ -850,11 +855,20 @@ public partial class MainWindow : Window
     private void ApplyUpdate(Entry entry, JobInfo info)
     {
         var wasActive = entry.Active;
+        bool firstSnapshot = entry.Info.State == "sending";
         entry.Update(info);
+        if (firstSnapshot && info.Steps is { Length: > 0 } && ReferenceEquals(Selected, entry))
+            Workflow.Open();
         if (entry.Active && entry.Pending is { } waiting && info.Steps is { Length: > 0 } steps)
         {
-            var current = steps.FirstOrDefault(s => s.State == "running");
-            waiting.Text = current == null ? "工作流排队中…" : $"正在进行：{current.Title}（{Array.IndexOf(steps, current) + 1}/{steps.Length}）…";
+            var running = steps.Where(s => s.State == "running").ToArray();
+            var done = steps.Count(s => s.State == "completed");
+            waiting.Text = running.Length switch
+            {
+                0 => "工作流排队中…",
+                1 => $"正在进行：{running[0].Title}…",
+                _ => $"{running.Length} 个子代理并行中 · 已完成 {done} / {steps.Length} 步"
+            };
         }
         if (wasActive && entry.Owner == "student" && entry.Mode.Code == "review" && entry.Info.State == "completed")
             Study.Refresh(reloadMemories: true);
@@ -895,11 +909,13 @@ public partial class MainWindow : Window
 
     private void SelectJob(object sender, SelectionChangedEventArgs e)
     {
-        Workflow.SetConversation(Selected?.AutoDelegate == true);
+        ModelSelector.SetDelegation(Selected?.AutoDelegate == true);
+        Workflow.Visibility = Visibility.Collapsed;
         if (Selected is { } item)
         {
             ShowTasks();
             ((RadioButton)Modes.Children[Array.IndexOf(Options, item.Mode)]).IsChecked = true;
+            if (item.LastWorkflow != null && WorkflowAvailable) Workflow.Open();
             // Single-task entries load their prompt for editing; a conversation's composer is
             // always a fresh follow-up, so clear any stale draft carried over from another entry.
             if (!item.IsConversation) Prompt.Text = item.Prompt;
@@ -986,7 +1002,8 @@ public partial class MainWindow : Window
         if (Answer.Text != text) Answer.Text = text;
         Empty.Visibility = text.Length > 0 ? Visibility.Collapsed : Visibility.Visible;
         EmptyText.Text = item == null
-            ? (coachIdle ? "告诉教练你的学习目标，或从下面的示例开始"
+            ? (coachIdle ? "可以直接提问，也可以从下面的示例开始"
+                : LessonDiscussion ? "聊聊教学目标、课堂活动，或学生可能遇到的难点"
                 : tutorIdle ? "直接提问，或从下面的例子开始" : "输入问题，或从示例开始")
             : item.Active ? $"{item.Label}，可以继续新建任务" : "已取消，可编辑后重新提交";
     }

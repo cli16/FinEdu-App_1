@@ -120,6 +120,11 @@
                          ScrollViewer.HorizontalScrollBarVisibility="Disabled" HorizontalContentAlignment="Stretch"
                          ContextMenuOpening="HistoryContextOpening"
                          ToolTip="右键会话可重命名、复制或删除">
+                    <ListBox.Resources>
+                        <SolidColorBrush x:Key="ScrollIdle" Color="#658B8C"/>
+                        <SolidColorBrush x:Key="ScrollHover" Color="#7FC6BA"/>
+                        <SolidColorBrush x:Key="ScrollDrag" Color="#96E6CC"/>
+                    </ListBox.Resources>
                     <ListBox.ContextMenu>
                         <ContextMenu>
                             <MenuItem Header="重命名…" Click="MenuRename"/>
@@ -229,17 +234,13 @@
                         WindowChrome.IsHitTestVisibleInChrome="True"
                         ToolTip="查看学习方法论、学习者画像、周计划、进度、错题本与周报"
                         AutomationProperties.Name="学习档案" AutomationProperties.AutomationId="StudyArchiveButton"/>
-                <Button x:Name="WorkflowButton" Click="ToggleWorkflow" Content="子代理" Padding="12,6" FontSize="13"
-                        Margin="8,0,0,0" VerticalAlignment="Center" Foreground="{StaticResource Teal}"
-                        BorderBrush="#B9D8D4" Background="#F2FAF8" Visibility="Collapsed"
-                        WindowChrome.IsHitTestVisibleInChrome="True" ToolTip="管理主对话自动委派，查看任务与建议"/>
             </StackPanel>
             <UniformGrid x:Name="Modes" Grid.Row="1" Grid.ColumnSpan="2" Rows="1" Margin="0,0,-9,16">
-                <RadioButton x:Name="TutorMode" Style="{StaticResource Mode}" Tag="&#xE8BD;" Content="知识答疑" Checked="ModeChanged" SizeChanged="ModesResized"/>
+                <RadioButton x:Name="TutorMode" Style="{StaticResource Mode}" Tag="&#xE8BD;" Content="备课讨论" Checked="ModeChanged" SizeChanged="ModesResized"/>
+                <RadioButton x:Name="CoachMode" Style="{StaticResource Mode}" Tag="&#xE82D;" Content="学习教练" Checked="ModeChanged" SizeChanged="ModesResized"/>
                 <RadioButton Style="{StaticResource Mode}" Tag="&#xE8A5;" Content="备课设计" Checked="ModeChanged" SizeChanged="ModesResized"/>
                 <RadioButton Style="{StaticResource Mode}" Tag="&#xE70F;" Content="练习生成" Checked="ModeChanged" SizeChanged="ModesResized"/>
                 <RadioButton Style="{StaticResource Mode}" Tag="&#xE9D5;" Content="作业点评" Checked="ModeChanged" SizeChanged="ModesResized"/>
-                <RadioButton x:Name="CoachMode" Style="{StaticResource Mode}" Tag="&#xE82D;" Content="学习教练" Checked="ModeChanged" SizeChanged="ModesResized"/>
             </UniformGrid>
             <Border x:Name="ModeAccent" Grid.Row="1" Grid.ColumnSpan="2" Width="36" Height="3" CornerRadius="1.5"
                     Background="{StaticResource Teal}" IsHitTestVisible="False"
@@ -455,18 +456,22 @@
                                 <Path Data="M6,20 L27,14 48,20 V49 L27,43 6,49 Z M27,14 V43" Stroke="{StaticResource Teal}" Fill="#B9EDDE" StrokeThickness="2.5" StrokeLineJoin="Round"/>
                                 <Path Data="M49,0 Q51,11 61,12 Q51,14 49,24 Q47,14 37,12 Q47,11 49,0 Z" Fill="#008B79"/>
                             </Grid>
-                            <TextBlock x:Name="ChatWelcomeTitle" Text="今天想弄懂什么？" HorizontalAlignment="Center" FontSize="23" FontWeight="SemiBold" Margin="0,10,0,0"/>
-                            <TextBlock x:Name="CoachWelcomeTitle" Visibility="Collapsed" Text="今天想怎么学？" HorizontalAlignment="Center" FontSize="23" FontWeight="SemiBold" Margin="0,10,0,0"/>
-                            <TextBlock x:Name="CoachWelcomeSub" Visibility="Collapsed" Text="七步学习闭环：目标诊断 → 周计划 → 每日学习 → 主动回忆 → 批改归档 → 间隔复习 → 周复盘"
+                            <TextBlock x:Name="ChatWelcomeTitle" Text="今天想讨论哪节课？" HorizontalAlignment="Center" FontSize="23" FontWeight="SemiBold" Margin="0,10,0,0"/>
+                            <TextBlock x:Name="CoachWelcomeTitle" Visibility="Collapsed" Text="今天想弄懂什么？" HorizontalAlignment="Center" FontSize="23" FontWeight="SemiBold" Margin="0,10,0,0"/>
+                            <TextBlock x:Name="CoachWelcomeSub" Visibility="Collapsed" Text="从一个问题开始，讲清思路，再一起安排练习和复习。"
                                        HorizontalAlignment="Center" TextWrapping="Wrap" TextAlignment="Center" Foreground="{StaticResource Muted}" FontSize="12" Margin="0,8,0,0"/>
                         </StackPanel>
                         <TextBlock x:Name="EmptyText" Text="输入问题，或从示例开始" HorizontalAlignment="Center" Foreground="{StaticResource Muted}" Margin="0,10,0,0"/>
                         <StackPanel x:Name="ChatExamples" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,22,0,0">
-                            <Button Click="UseExample" Content="单利和复利有什么区别？" Padding="13,8" FontSize="13"/>
-                            <Button Click="UseChatExample" Content="为什么天空是蓝色的？" Padding="13,8" FontSize="13" Margin="10,0"/>
-                            <Button Click="UseChatExample" Content="如何理解勾股定理？" Padding="13,8" FontSize="13"/>
+                            <Button x:Name="TutorExample1" Content="如何导入一次函数？" Click="UseExample" Padding="13,8" FontSize="13"/>
+                            <Button x:Name="TutorExample2" Content="怎样讲清浮力的方向？" Click="UseChatExample" Padding="13,8" FontSize="13" Margin="10,0"/>
+                            <Button x:Name="TutorExample3" Content="怎样设计小组讨论？" Click="UseChatExample" Padding="13,8" FontSize="13"/>
                         </StackPanel>
                         <StackPanel x:Name="CoachExamples" HorizontalAlignment="Center" Margin="0,22,0,0" Visibility="Collapsed">
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,0,0,10">
+                                <Button x:Name="CoachQuestion" Click="UseExample" Content="单利和复利有什么区别？" Padding="13,8" FontSize="13"/>
+                                <Button Click="UseChatExample" Content="为什么天空是蓝色的？" Padding="13,8" FontSize="13" Margin="10,0,0,0"/>
+                            </StackPanel>
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
                                 <Button Click="UseCoachExample" Content="开始目标诊断" Padding="13,8" FontSize="13"
                                         Tag="【目标诊断】我的目标是提高初二数学成绩；每周可学 5 小时；目前函数和几何比较薄弱，请先出 5 道诊断题。"/>

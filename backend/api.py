@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field, StrictBool, field_validator, model_valida
 
 from .accounts import (AccountStore, Auth, InvalidPassword, Locked, Unavailable,
                        derive_secret_entropy, parse_password)
-from .agent import AgentError, Generation, Model, Scheduler, list_models
+from .agent import MAX_GENERATION_REQUESTS, AgentError, Generation, Model, Scheduler, list_models
 from .memory import KIND_LABELS, KINDS, MemoryClient, MemoryFailure, MemoryMCPServer, StorageFailure
 from .study import StudyError, read_archive
 from .vault import Vault, dpapi, valid_key
@@ -49,9 +49,11 @@ class Submission(BaseModel):
 
     @model_validator(mode='after')
     def validate_mode_options(self):
-        # Only tutor and coach are conversations; one-shot tasks must not inherit stale context.
-        if self.mode not in ('tutor', 'coach') and (self.history or self.workflow):
-            raise ValueError('History and delegation require a conversation')
+        # Delegation does not turn a one-shot lesson into a conversation.
+        if self.history and self.mode not in ('tutor', 'coach'):
+            raise ValueError('History requires a conversation')
+        if self.workflow and self.mode not in ('tutor', 'coach', 'lesson'):
+            raise ValueError('Delegation unavailable for this mode')
         return self
 
 
@@ -85,7 +87,7 @@ def create_app(token: str, vault: Vault, transport=None,
                 workspace = Workspace(auth.store.path.parent, auth.records['student']['salt'])
             async with httpx.AsyncClient(transport=transport, trust_env=False,
                                          timeout=httpx.Timeout(10, read=1800),
-                                         limits=httpx.Limits(max_connections=4)) as client:
+                                         limits=httpx.Limits(max_connections=MAX_GENERATION_REQUESTS + 1)) as client:
                 scheduler = Scheduler(client)
                 reaper = asyncio.create_task(collect())
                 try:
@@ -316,6 +318,8 @@ def create_app(token: str, vault: Vault, transport=None,
                 raise HTTPException(401, '请先登录。')
             if data.mode == 'coach' and owner != 'student':
                 raise HTTPException(403, '仅学生账户可使用学习教练。')
+            if data.mode == 'lesson' and data.workflow and owner != 'teacher':
+                raise HTTPException(403, '仅教师账户可使用备课自动委派。')
             if not key:
                 raise HTTPException(409, '请先配置 DeepSeek 密钥。')
             model = catalog.get(data.model)
