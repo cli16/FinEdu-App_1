@@ -10,6 +10,7 @@ import hashlib
 import hmac
 import io
 import json
+import logging
 import os
 import re
 import secrets
@@ -21,6 +22,7 @@ import zipfile
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from enum import Enum
 from pathlib import Path
 from typing import Callable
 
@@ -43,6 +45,8 @@ MAX_PENDING_UPLOADS = 32
 MAX_PENDING_BYTES = 128 * 1024 * 1024
 MAX_META_BYTES = 64 * 1024
 RESOURCE_VERSION = 1
+
+logger = logging.getLogger(__name__)
 
 ID_PATTERN = re.compile(r'^[A-Za-z0-9_-]{1,80}$')
 SHA256_PATTERN = re.compile(r'^[0-9a-fA-F]{64}$')
@@ -99,6 +103,14 @@ class _StorageError(Exception):
 
 class _CorruptResource(_StorageError):
     """Stored bytes no longer match the metadata recorded at publish time."""
+
+
+class _LoadStatus(Enum):
+    """Outcome of loading one stored resource pair during the startup scan."""
+
+    OK = 'ok'
+    CORRUPT = 'corrupt'
+    UNREADABLE = 'unreadable'
 
 
 def _units(value: object) -> int:
@@ -323,6 +335,32 @@ def _is_link(path: Path) -> bool:
         return True
 
 
+_JUNCTION_TAG = getattr(stat, 'IO_REPARSE_TAG_MOUNT_POINT', None)
+
+
+def _lstat_is_link(info: os.stat_result) -> bool:
+    """Classify an lstat result as a symlink or Windows junction without following it."""
+    if stat.S_ISLNK(info.st_mode):
+        return True
+    return _JUNCTION_TAG is not None and getattr(info, 'st_reparse_tag', 0) == _JUNCTION_TAG
+
+
+def _resolves_inside(base_real: str, path: Path) -> bool:
+    """True when ``path`` (links resolved) is ``base_real`` itself or a path below it."""
+    try:
+        real = os.path.realpath(path)
+    except (OSError, ValueError):
+        return False
+    base_norm = os.path.normcase(base_real)
+    real_norm = os.path.normcase(real)
+    if real_norm == base_norm:
+        return True
+    try:
+        return os.path.commonpath((base_norm, real_norm)) == base_norm
+    except ValueError:
+        return False
+
+
 def _force_unlink(path: Path) -> None:
     """Remove a file, clearing a Windows read-only attribute before one retry."""
     try:
@@ -525,19 +563,32 @@ class SharingService:
         entries = list(self.resources_dir.iterdir())
         candidates: dict[str, dict[str, Path]] = {}
         unknown: list[Path] = []
+        unreadable_stems: set[str] = set()
         for entry in entries:
-            try:
-                regular = not entry.is_symlink() and entry.is_file()
-            except OSError:
-                regular = False
             stem, dot, extension = entry.name.rpartition('.')
-            if regular and dot and extension in ('json', 'bin') and ID_PATTERN.fullmatch(stem):
+            managed = bool(dot) and extension in ('json', 'bin') and ID_PATTERN.fullmatch(stem)
+            try:
+                info = os.lstat(entry)
+            except OSError as exc:
+                # A transient stat failure says nothing about the stored content: keep the
+                # entry and skip its resource id instead of discarding healthy files.
+                logger.warning('sharing scan skipped %s: stat failed (%s)',
+                               entry.name, type(exc).__name__)
+                if managed:
+                    unreadable_stems.add(stem)
+                continue
+            if managed and not _lstat_is_link(info) and stat.S_ISREG(info.st_mode):
                 candidates.setdefault(stem, {})[extension] = entry
             else:
                 unknown.append(entry)
+        for stem in unreadable_stems:
+            candidates.pop(stem, None)
         for stem, files in candidates.items():
-            resource = self._load_resource(stem, files.get('json'), files.get('bin'))
-            if resource is None:
+            status, resource = self._load_resource(stem, files.get('json'), files.get('bin'))
+            if status is _LoadStatus.UNREADABLE:
+                # Keep both files on disk for a later startup; do not register or discard.
+                continue
+            if status is not _LoadStatus.OK:
                 for path in files.values():
                     self._discard(path)
                 continue
@@ -547,25 +598,92 @@ class SharingService:
             self._discard(path)
 
     def _load_resource(self, expected_id: str, meta_path: Path | None,
-                       blob_path: Path | None) -> _Resource | None:
+                       blob_path: Path | None) -> tuple[_LoadStatus, _Resource | None]:
         if meta_path is None or blob_path is None:
-            return None
+            return _LoadStatus.CORRUPT, None
         try:
             if meta_path.stat().st_size > MAX_META_BYTES:
-                return None
-            resource = _resource_from_stored(_parse_json(meta_path.read_bytes()), expected_id)
+                return _LoadStatus.CORRUPT, None
+            raw_meta = meta_path.read_bytes()
+        except FileNotFoundError:
+            # Vanished after the scan: a race, not proof either file is damaged.
+            logger.warning('sharing scan skipped %s: metadata vanished during scan', expected_id)
+            return _LoadStatus.UNREADABLE, None
+        except (OSError, ValueError, TypeError, OverflowError) as exc:
+            logger.warning('sharing scan skipped %s: metadata unreadable (%s)',
+                           expected_id, type(exc).__name__)
+            return _LoadStatus.UNREADABLE, None
+        try:
+            resource = _resource_from_stored(_parse_json(raw_meta), expected_id)
+        except (_Invalid, ValueError, TypeError, OverflowError):
+            return _LoadStatus.CORRUPT, None
+        try:
             if blob_path.stat().st_size != resource.size:
-                return None
+                return _LoadStatus.CORRUPT, None
             data = blob_path.read_bytes()
-        except (OSError, ValueError, TypeError, OverflowError):
-            return None
+        except FileNotFoundError:
+            logger.warning('sharing scan skipped %s: blob vanished during scan', expected_id)
+            return _LoadStatus.UNREADABLE, None
+        except (OSError, ValueError, TypeError, OverflowError) as exc:
+            logger.warning('sharing scan skipped %s: blob unreadable (%s)',
+                           expected_id, type(exc).__name__)
+            return _LoadStatus.UNREADABLE, None
         if len(data) != resource.size or hashlib.sha256(data).hexdigest() != resource.sha256:
-            return None
-        return resource
+            return _LoadStatus.CORRUPT, None
+        return _LoadStatus.OK, resource
 
     def _discard(self, path: Path) -> None:
         """Best effort removal of a file or directory left in storage."""
         _remove_entry(path)
+
+    def _storage_roots_safe(self) -> bool:
+        """Re-check that the storage roots are real directories contained in `root`.
+
+        Only lstat/resolve calls are made so the check stays cheap enough for every request.
+        Links are never followed and never cached: once the link is removed the next call
+        succeeds again without restarting the service.
+        """
+        try:
+            if _is_link(self.root) or _is_link(self.resources_dir) or _is_link(self.tmp_dir):
+                return False
+            root_real = os.path.realpath(self.root)
+        except (OSError, ValueError):
+            return False
+        for directory in (self.root, self.resources_dir, self.tmp_dir):
+            if not _resolves_inside(root_real, directory):
+                return False
+        return True
+
+    def _require_roots_safe(self) -> None:
+        if not self._storage_roots_safe():
+            raise _StorageError()
+
+    def _safe_resource_path(self, name: str) -> Path:
+        self._require_roots_safe()
+        path = self.resources_dir / name
+        if _is_link(path):
+            raise _StorageError()
+        if not _resolves_inside(os.path.realpath(self.resources_dir), path):
+            raise _StorageError()
+        return path
+
+    def _safe_upload_dir(self, upload_id: str) -> Path:
+        self._require_roots_safe()
+        path = self.tmp_dir / upload_id
+        if _is_link(path):
+            raise _StorageError()
+        if not _resolves_inside(os.path.realpath(self.tmp_dir), path):
+            raise _StorageError()
+        return path
+
+    def _safe_part_path(self, upload_id: str, index: int) -> Path:
+        upload_dir = self._safe_upload_dir(upload_id)
+        path = upload_dir / f'part-{index}'
+        if _is_link(path):
+            raise _StorageError()
+        if not _resolves_inside(os.path.realpath(upload_dir), path):
+            raise _StorageError()
+        return path
 
     # -- pending uploads -------------------------------------------------------
 
@@ -576,28 +694,39 @@ class SharingService:
         return self._upload_dir(upload_id) / f'part-{index}'
 
     def prepare_upload(self, upload_id: str) -> None:
+        upload_dir = self._safe_upload_dir(upload_id)
         try:
-            self._upload_dir(upload_id).mkdir(parents=True, exist_ok=True)
+            upload_dir.mkdir(parents=True, exist_ok=True)
         except OSError:
             raise _StorageError() from None
+        if _is_link(upload_dir):
+            raise _StorageError()
 
     def write_part(self, upload_id: str, index: int, data: bytes) -> None:
+        path = self._safe_part_path(upload_id, index)
         try:
-            _atomic_write(self._part_path(upload_id, index), data)
+            _atomic_write(path, data)
         except OSError:
             raise _StorageError() from None
 
     def read_part(self, upload_id: str, index: int) -> bytes:
+        path = self._safe_part_path(upload_id, index)
         try:
-            return self._part_path(upload_id, index).read_bytes()
+            return path.read_bytes()
         except OSError:
             raise _StorageError() from None
 
     def drop_upload(self, upload_id: str) -> None:
         """Best effort removal of a ticket's temporary directory."""
-        _remove_entry(self._upload_dir(upload_id))
+        try:
+            upload_dir = self._safe_upload_dir(upload_id)
+        except _StorageError:
+            # Linked or escaping storage is never followed or touched; startup cleans leftovers.
+            return
+        _remove_entry(upload_dir)
 
     def assemble_parts(self, upload_id: str, ticket: _UploadTicket) -> bytes:
+        self._require_roots_safe()
         chunks: list[bytes] = []
         remaining = ticket.size
         for index in range(ticket.part_count):
@@ -623,8 +752,8 @@ class SharingService:
 
     def publish_resource(self, resource: _Resource, data: bytes) -> None:
         """Write the blob first and the metadata last: the metadata is the commit point."""
-        blob = self.resources_dir / f'{resource.id}.bin'
-        metadata = self.resources_dir / f'{resource.id}.json'
+        blob = self._safe_resource_path(f'{resource.id}.bin')
+        metadata = self._safe_resource_path(f'{resource.id}.json')
         payload = json.dumps(_resource_meta(resource), ensure_ascii=False,
                              separators=(',', ':')).encode('utf-8')
         try:
@@ -639,7 +768,7 @@ class SharingService:
             raise _StorageError() from None
 
     def read_resource(self, resource: _Resource) -> bytes:
-        path = self.resources_dir / f'{resource.id}.bin'
+        path = self._safe_resource_path(f'{resource.id}.bin')
         try:
             data = path.read_bytes()
         except FileNotFoundError:
@@ -652,26 +781,36 @@ class SharingService:
 
     def unlink_resource(self, resource_id: str) -> None:
         """Remove metadata first: once it is gone the resource is withdrawn even if the blob stays."""
-        metadata = self.resources_dir / f'{resource_id}.json'
+        metadata = self._safe_resource_path(f'{resource_id}.json')
+        blob = self._safe_resource_path(f'{resource_id}.bin')
         try:
             metadata.unlink(missing_ok=True)
         except OSError:
             raise _StorageError() from None
-        self._discard(self.resources_dir / f'{resource_id}.bin')
+        self._discard(blob)
 
     def forget_resource(self, resource: _Resource) -> None:
         """Best effort self-heal for a resource whose stored bytes failed verification."""
+        try:
+            metadata = self._safe_resource_path(f'{resource.id}.json')
+            blob = self._safe_resource_path(f'{resource.id}.bin')
+        except _StorageError:
+            # Unsafe or linked storage: leave disk and the in-memory entry untouched.
+            return
         self.resources.pop(resource.id, None)
         try:
-            (self.resources_dir / f'{resource.id}.json').unlink(missing_ok=True)
+            metadata.unlink(missing_ok=True)
         except OSError:
             pass
-        self._discard(self.resources_dir / f'{resource.id}.bin')
+        self._discard(blob)
 
     # -- tickets, ordering and cursors ----------------------------------------
 
     def cleanup(self, now: float | None = None) -> None:
         now = time.monotonic() if now is None else now
+        if not self._storage_roots_safe():
+            # Linked or escaping storage must never be cleaned through; keep tickets for later.
+            return
         for upload_id, ticket in list(self.uploads.items()):
             if ticket.expires_at <= now:
                 del self.uploads[upload_id]
@@ -779,6 +918,12 @@ def add_sharing_routes(api: FastAPI, auth, bearer: Callable[[Request], bytes],
         if not service.ready:
             raise HTTPException(503, MSG_STORAGE)
 
+    def require_live_storage() -> None:
+        # Re-checked inside service.lock so a link swapped in after startup is refused, while
+        # service.ready stays untouched: once the link is gone the next request succeeds.
+        if not service.ready or not service._storage_roots_safe():
+            raise HTTPException(503, MSG_STORAGE)
+
     @api.get('/sharing/v1/resources')
     async def list_resources(request: Request):
         space, user, _role = _identity(auth, bearer, request)
@@ -808,6 +953,7 @@ def add_sharing_routes(api: FastAPI, auth, bearer: Callable[[Request], bytes],
             raise HTTPException(422, MSG_INVALID)
 
         async with service.lock:
+            require_live_storage()
             service.cleanup()
             after: tuple[int, str] | None = None
             cursor = request.query_params.get('cursor', '')
@@ -865,6 +1011,7 @@ def add_sharing_routes(api: FastAPI, auth, bearer: Callable[[Request], bytes],
             raise HTTPException(422, MSG_INVALID) from None
         token_digest = _session_digest(bearer(request))
         async with service.lock:
+            require_live_storage()
             service.cleanup()
             pending = [ticket for ticket in service.uploads.values()
                        if ticket.state == 'open' and ticket.space == space and ticket.owner == user]
@@ -901,6 +1048,7 @@ def add_sharing_routes(api: FastAPI, auth, bearer: Callable[[Request], bytes],
             raise HTTPException(413, MSG_TOO_LARGE)
         token_digest = _session_digest(bearer(request))
         async with service.lock:
+            require_live_storage()
             service.cleanup()
             ticket = service.uploads.get(upload_id)
             if (ticket is None or ticket.space != space or ticket.owner != user
@@ -941,6 +1089,7 @@ def add_sharing_routes(api: FastAPI, auth, bearer: Callable[[Request], bytes],
             raise HTTPException(422, MSG_INVALID)
         token_digest = _session_digest(bearer(request))
         async with service.lock:
+            require_live_storage()
             service.cleanup()
             ticket = service.uploads.get(upload_id)
             if (ticket is None or ticket.space != space or ticket.owner != user
@@ -996,6 +1145,7 @@ def add_sharing_routes(api: FastAPI, auth, bearer: Callable[[Request], bytes],
         if not ID_PATTERN.fullmatch(resource_id):
             raise HTTPException(404, MSG_NOT_FOUND)
         async with service.lock:
+            require_live_storage()
             resource = service.resources.get(resource_id)
             if resource is None or resource.space != space:
                 raise HTTPException(404, MSG_NOT_FOUND)
@@ -1016,6 +1166,7 @@ def add_sharing_routes(api: FastAPI, auth, bearer: Callable[[Request], bytes],
         if not ID_PATTERN.fullmatch(resource_id):
             raise HTTPException(404, MSG_NOT_FOUND)
         async with service.lock:
+            require_live_storage()
             resource = service.resources.get(resource_id)
             if resource is None or resource.space != space:
                 raise HTTPException(404, MSG_NOT_FOUND)

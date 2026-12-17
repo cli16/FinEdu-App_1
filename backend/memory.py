@@ -391,12 +391,17 @@ class MemoryMCPServer:
             return _tool_result(str(exc), is_error=True)
         return _tool_result(json.dumps(payload, ensure_ascii=False))
 
-    def _load(self, error: str) -> list[dict]:
+    def _load(self, error: str) -> tuple[list[dict], int]:
+        """Return healthy canonical entries and the number of rows skipped as damaged."""
         try:
             rows = self.store.load_memories()
         except STORAGE_ERRORS:
             raise StorageFailure(error) from None
-        return [_canon(row) for row in rows if isinstance(row, Mapping) and row.get('id')]
+        corrupt = getattr(rows, 'corrupt', 0)
+        if not isinstance(corrupt, int) or isinstance(corrupt, bool) or corrupt < 0:
+            corrupt = 0
+        entries = [_canon(row) for row in rows if isinstance(row, Mapping) and row.get('id')]
+        return entries, corrupt
 
     def _insert(self, entry: dict):
         try:
@@ -439,7 +444,7 @@ class MemoryMCPServer:
             raise MemoryFailure(ERR_ID)
         target = target.strip() if isinstance(target, str) else None
 
-        entries = self._load(ERR_SAVE)
+        entries, _ = self._load(ERR_SAVE)
         now = _now()
         if target is not None:
             existing = next((e for e in entries if e['id'] == target), None)
@@ -498,7 +503,7 @@ class MemoryMCPServer:
             raise MemoryFailure(ERR_LIMIT_ARG)
         tokens = [token.casefold() for token in query.split()]
         subject_key = _fold(subject)
-        entries = self._load(ERR_READ)
+        entries, corrupt = self._load(ERR_READ)
         matched = []
         for entry in entries:
             if kind and entry['kind'] != kind:
@@ -512,27 +517,26 @@ class MemoryMCPServer:
             matched.append(entry)
         matched.sort(key=lambda e: e['updatedAt'], reverse=True)  # stable: store order breaks ties
         return {'query': query, 'filters': {'kind': kind, 'subject': subject}, 'total': len(matched),
-                'returned': len(matched[:limit]), 'entries': [_public(e) for e in matched[:limit]]}
+                'returned': len(matched[:limit]), 'entries': [_public(e) for e in matched[:limit]],
+                'corrupt': corrupt}
 
     def _forget(self, args: Mapping) -> dict:
         memory_id = args.get('id')
         if not isinstance(memory_id, str) or not memory_id.strip():
             raise MemoryFailure(ERR_ID)
         memory_id = memory_id.strip()
-        entries = self._load(ERR_DELETE)
-        existing = next((e for e in entries if e['id'] == memory_id), None)
-        if existing is None:
-            raise MemoryFailure(ERR_NOT_FOUND)
+        # Delete directly by id: reading every other memory first would let one damaged row block it.
         try:
             removed = self.store.delete_memory(memory_id)
         except STORAGE_ERRORS:
             raise StorageFailure(ERR_DELETE) from None
         if removed is None:
             raise MemoryFailure(ERR_NOT_FOUND)
-        return {'ok': True, 'removed': _public(_canon(removed)), 'message': MSG_DELETED}
+        summary = removed if isinstance(removed, Mapping) else {'id': memory_id}
+        return {'ok': True, 'removed': _public(_canon(summary)), 'message': MSG_DELETED}
 
     def _overview(self, args: Mapping) -> dict:
-        entries = self._load(ERR_READ)
+        entries, corrupt = self._load(ERR_READ)
         entries.sort(key=lambda e: e['updatedAt'], reverse=True)
         by_kind = {kind: 0 for kind in KINDS}
         by_subject: dict[str, int] = {}
@@ -544,7 +548,7 @@ class MemoryMCPServer:
                    'subject': e['subject'], 'content': e['content'], 'updatedAt': e['updatedAt']}
                   for e in entries[:10]]
         return {'total': len(entries), 'byKind': by_kind, 'byKindLabels': dict(KIND_LABELS),
-                'bySubject': by_subject, 'recent': recent}
+                'bySubject': by_subject, 'recent': recent, 'corrupt': corrupt}
 
 
 class _RpcError(Exception):

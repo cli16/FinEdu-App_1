@@ -546,6 +546,8 @@ class MemoryApiTests(unittest.IsolatedAsyncioTestCase):
             listed = await self.client.get('/workspace/memories')
             self.assertEqual((listed.status_code, listed.json()['detail']),
                              (503, '无法读取学习记忆，请检查本地数据。'))
+        # Deletion no longer reads the whole store first, so inject the failure at the delete itself.
+        with patch('backend.workspace.Workspace.delete_memory', side_effect=OSError('disk gone')):
             removed = await self.client.delete('/workspace/memories/mem_x')
             self.assertEqual((removed.status_code, removed.json()['detail']),
                              (503, '学习记忆删除失败，请检查本地数据。'))

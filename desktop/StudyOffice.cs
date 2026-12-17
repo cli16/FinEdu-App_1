@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.IO;
 using System.IO.Packaging;
+using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 
@@ -30,7 +31,44 @@ internal static class StudyOffice
         xml.Save(stream, SaveOptions.DisableFormatting);
     }
 
-    private static string Clean(string value) => Regex.Replace(value, @"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]", "");
+    private static string Clean(string value) => CleanXmlText(value);
+
+    /// <summary>
+    /// Removes characters that are illegal in XML 1.0 (C0 controls except tab/newline/carriage
+    /// return, and U+FFFE/U+FFFF) and replaces unpaired UTF-16 surrogates with U+FFFD. Valid
+    /// surrogate pairs (emoji, supplementary CJK), tab, newline, carriage return and DEL
+    /// (U+007F, legal in XML 1.0) are preserved unchanged.
+    /// </summary>
+    public static string CleanXmlText(string value)
+    {
+        if (string.IsNullOrEmpty(value)) return value;
+        var sb = new StringBuilder(value.Length);
+        for (var i = 0; i < value.Length; i++)
+        {
+            var c = value[i];
+            if (char.IsHighSurrogate(c))
+            {
+                if (i + 1 < value.Length && char.IsLowSurrogate(value[i + 1]))
+                {
+                    sb.Append(c).Append(value[i + 1]);
+                    i++;
+                }
+                else
+                {
+                    sb.Append('\uFFFD');
+                }
+                continue;
+            }
+            if (char.IsLowSurrogate(c))
+            {
+                sb.Append('\uFFFD');
+                continue;
+            }
+            if ((c <= '\u001F' && c != '\t' && c != '\n' && c != '\r') || c == '\uFFFE' || c == '\uFFFF') continue;
+            sb.Append(c);
+        }
+        return sb.ToString();
+    }
 
     private static XElement Tree() => new(P + "spTree",
         new XElement(P + "nvGrpSpPr", new XElement(P + "cNvPr", new XAttribute("id", 1), new XAttribute("name", "")),

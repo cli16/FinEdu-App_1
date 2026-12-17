@@ -34,6 +34,12 @@ internal static class WorksheetDocx
 
     private static byte[] Build(string prompt, string answer, string? title, bool report)
     {
+        // XML 1.0 sanitisation at the input boundary: illegal control characters are dropped
+        // and unpaired UTF-16 surrogates become U+FFFD, so every package part stays valid
+        // even though XmlWriter runs with CheckCharacters = false.
+        prompt = StudyOffice.CleanXmlText(prompt);
+        answer = StudyOffice.CleanXmlText(answer);
+        title = title == null ? null : StudyOffice.CleanXmlText(title);
         var scanner = new Scanner(answer, title);
         var blocks = scanner.Scan();
         var docTitle = scanner.DocumentTitle;
@@ -99,7 +105,7 @@ internal static class WorksheetDocx
         w.WriteAttributeString("xmlns", "dc", null, dc);
         w.WriteAttributeString("xmlns", "dcterms", null, dcterms);
         w.WriteAttributeString("xmlns", "xsi", null, xsi);
-        w.WriteElementString("dc", "title", dc, title);
+        w.WriteElementString("dc", "title", dc, StudyOffice.CleanXmlText(title));
         w.WriteElementString("dc", "creator", dc, "FinEdu");
         w.WriteElementString("cp", "lastModifiedBy", cp, "FinEdu");
         var now = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture);
@@ -157,7 +163,7 @@ internal static class WorksheetDocx
         w.WriteStartElement("w", "r", W);
         w.WriteStartElement("w", "t", W);
         w.WriteAttributeString("xml", "space", "http://www.w3.org/XML/1998/namespace", "preserve");
-        w.WriteString(text);
+        w.WriteString(StudyOffice.CleanXmlText(text));
         w.WriteEndElement();
         w.WriteEndElement();
     }
@@ -172,7 +178,7 @@ internal static class WorksheetDocx
         w.WriteStartElement("w", "r", W);
         w.WriteStartElement("w", "instrText", W);
         w.WriteAttributeString("xml", "space", "http://www.w3.org/XML/1998/namespace", "preserve");
-        w.WriteString(instruction);
+        w.WriteString(StudyOffice.CleanXmlText(instruction));
         w.WriteEndElement();
         w.WriteEndElement();
         w.WriteStartElement("w", "r", W);
@@ -357,11 +363,11 @@ internal static class WorksheetDocx
         if (omml != null)
         {
             BeginParagraph(w, align: "center", before: 100, after: 120, line: 280);
-            w.WriteRaw(omml);
+            w.WriteRaw(StudyOffice.CleanXmlText(omml));
             EndParagraph(w);
             return;
         }
-        var text = LatexText.ToPlain(latex);
+        var text = FallbackMathText(latex);
         if (text.Length == 0) return;
         BeginParagraph(w, align: "center", before: 100, after: 120, line: 280);
         WriteRun(w, text, new Fmt { Math = true });
@@ -730,17 +736,45 @@ internal static class WorksheetDocx
         var omml = LatexOmml.BuildInline(latex);
         if (omml != null)
         {
-            w.WriteRaw(omml);
+            w.WriteRaw(StudyOffice.CleanXmlText(omml));
             return;
         }
-        var text = LatexText.ToPlain(latex);
+        var text = FallbackMathText(latex);
         if (text.Length > 0) WriteRun(w, text, fmt with { Math = true });
+    }
+
+    private static string FallbackMathText(string latex)
+    {
+        var source = StudyOffice.CleanXmlText(latex);
+        // LatexText has its own recursive brace parser; for oversized or deeply nested input
+        // that LatexOmml already rejected, keep the plain source instead of risking a stack
+        // overflow in the fallback path.
+        if (source.Length > LatexOmml.MaxInputLength || BraceDepthExceeds(source, LatexOmml.MaxDepth))
+            return source.Trim();
+        return StudyOffice.CleanXmlText(LatexText.ToPlain(source));
+    }
+
+    private static bool BraceDepthExceeds(string text, int limit)
+    {
+        var depth = 0;
+        foreach (var c in text)
+        {
+            if (c == '{')
+            {
+                if (++depth > limit) return true;
+            }
+            else if (c == '}' && depth > 0)
+            {
+                depth--;
+            }
+        }
+        return false;
     }
 
     private static void WriteRun(XmlWriter w, string text, Fmt fmt)
     {
         if (string.IsNullOrEmpty(text)) return;
-        var normalized = text.Replace("\r\n", "\n").Replace('\r', '\n');
+        var normalized = StudyOffice.CleanXmlText(text).Replace("\r\n", "\n").Replace('\r', '\n');
         var pieces = normalized.Split('\n');
         w.WriteStartElement("w", "r", W);
         w.WriteStartElement("w", "rPr", W);

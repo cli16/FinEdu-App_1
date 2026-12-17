@@ -711,6 +711,133 @@ class SharingPersistenceTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((resources / f'{after["id"]}.json').is_file())
         self.assertTrue((resources / f'{after["id"]}.bin').is_file())
 
+    # -- 5b. transient I/O errors during the startup scan never delete healthy pairs ----
+
+    async def test_transient_io_errors_preserve_healthy_resources_across_load(self):
+        inst = self.inst
+        await self.login(inst, 'teacher')
+        victim_content = b'# Victim survives transient I/O errors\n'
+        victim = await self.publish(inst, victim_content, 'victim.md', 'document', 'Victim')
+        keep_content = b'# Control stays loaded\n'
+        keep = await self.publish(inst, keep_content, 'keep.md', 'document', 'Keep')
+        await self.stop(inst)
+
+        resources = self.root / 'resources'
+        victim_meta = resources / f'{victim["id"]}.json'
+        victim_blob = resources / f'{victim["id"]}.bin'
+        victim_meta_bytes = victim_meta.read_bytes()
+        victim_blob_bytes = victim_blob.read_bytes()
+        # A genuinely corrupt pair next to them must still be cleaned during the same scan.
+        bad_id, _ = write_planted_pair(resources, 'badtransient', b'# Wrong bytes\n',
+                                       'Bad Transient', sha256='0' * 64)
+
+        real_read_bytes = Path.read_bytes
+        real_stat = Path.stat
+
+        def faulting_read_bytes(target):
+            def fake(self_path, *args, **kwargs):
+                if self_path == target:
+                    raise PermissionError('simulated transient read failure')
+                return real_read_bytes(self_path, *args, **kwargs)
+            return fake
+
+        def faulting_stat(target):
+            def fake(self_path, *args, **kwargs):
+                if self_path == target:
+                    raise PermissionError('simulated transient stat failure')
+                return real_stat(self_path, *args, **kwargs)
+            return fake
+
+        cases = (
+            ('.bin read', victim_blob, 'read_bytes'),
+            ('.bin stat', victim_blob, 'stat'),
+            ('.json read', victim_meta, 'read_bytes'),
+            ('.json stat', victim_meta, 'stat'),
+        )
+        for label, target, method in cases:
+            with self.subTest(label=label):
+                service = sharing_module.SharingService(self.root)
+                if method == 'read_bytes':
+                    patch = mock.patch.object(Path, 'read_bytes', faulting_read_bytes(target))
+                else:
+                    patch = mock.patch.object(Path, 'stat', faulting_stat(target))
+                with patch:
+                    service.load()
+                # The single unreadable resource is skipped, yet the store stays usable.
+                self.assertTrue(service.ready, label)
+                self.assertEqual(set(service.resources), {keep['id']}, label)
+                # Both sides of the healthy pair remain on disk for a later startup retry.
+                self.assertTrue(victim_meta.is_file(), label)
+                self.assertTrue(victim_blob.is_file(), label)
+                self.assertEqual(victim_meta.read_bytes(), victim_meta_bytes, label)
+                self.assertEqual(victim_blob.read_bytes(), victim_blob_bytes, label)
+                # True corruption is still detected and cleaned in the same scan.
+                self.assertFalse((resources / f'{bad_id}.json').exists(), label)
+                self.assertFalse((resources / f'{bad_id}.bin').exists(), label)
+
+        # Once the transient failures are gone, the next load recovers the skipped resource.
+        service = sharing_module.SharingService(self.root)
+        service.load()
+        self.assertTrue(service.ready)
+        self.assertEqual(set(service.resources), {victim['id'], keep['id']})
+        self.assertEqual(service.read_resource(service.resources[victim['id']]), victim_content)
+        self.assertEqual(service.read_resource(service.resources[keep['id']]), keep_content)
+
+        # Through a fresh app the recovered resource is listed and downloads byte-exact.
+        inst = await self.open_app()
+        await self.login(inst, 'teacher')
+        listing = await self.items(inst)
+        self.assertEqual({item['id'] for item in listing}, {victim['id'], keep['id']})
+        r = await inst.client.get(f'{SHARE}/resources/{victim["id"]}/content')
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.content, victim_content)
+
+    async def test_scan_race_missing_file_does_not_delete_healthy_partner(self):
+        inst = self.inst
+        await self.login(inst, 'teacher')
+        content = b'# Race victim\n'
+        victim = await self.publish(inst, content, 'race.md', 'document', 'Race Victim')
+        keep_content = b'# Race control\n'
+        keep = await self.publish(inst, keep_content, 'racekeep.md', 'document', 'Race Keep')
+        await self.stop(inst)
+
+        resources = self.root / 'resources'
+        victim_meta = resources / f'{victim["id"]}.json'
+        victim_blob = resources / f'{victim["id"]}.bin'
+        real_read_bytes = Path.read_bytes
+        real_stat = Path.stat
+
+        def raising(target, method, exc_type):
+            real = real_read_bytes if method == 'read_bytes' else real_stat
+
+            def fake(self_path, *args, **kwargs):
+                if self_path == target:
+                    raise exc_type('simulated scan race')
+                return real(self_path, *args, **kwargs)
+            return fake
+
+        for label, target, method in (
+                ('.json vanished before read', victim_meta, 'read_bytes'),
+                ('.json vanished before stat', victim_meta, 'stat'),
+                ('.bin vanished before read', victim_blob, 'read_bytes'),
+                ('.bin vanished before stat', victim_blob, 'stat')):
+            with self.subTest(label=label):
+                service = sharing_module.SharingService(self.root)
+                with mock.patch.object(Path, method, raising(target, method, FileNotFoundError)):
+                    service.load()
+                self.assertTrue(service.ready, label)
+                self.assertEqual(set(service.resources), {keep['id']}, label)
+                self.assertNotIn(victim['id'], service.resources, label)
+                # The healthy partner is kept too; nothing is deleted on a scan race.
+                self.assertTrue(victim_meta.is_file(), label)
+                self.assertTrue(victim_blob.is_file(), label)
+
+        service = sharing_module.SharingService(self.root)
+        service.load()
+        self.assertEqual(set(service.resources), {victim['id'], keep['id']})
+        self.assertEqual(service.read_resource(service.resources[victim['id']]), content)
+        self.assertEqual(service.read_resource(service.resources[keep['id']]), keep_content)
+
     # -- 6. runtime corruption self-heals on download ----------------------------
 
     async def test_runtime_corruption_self_heals_on_download(self):

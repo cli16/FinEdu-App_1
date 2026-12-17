@@ -12,6 +12,14 @@ internal static class LatexOmml
 {
     internal const string M = "http://schemas.openxmlformats.org/officeDocument/2006/math";
 
+    // Pre-emptive limits: StackOverflowException cannot be caught in .NET, so oversized or
+    // deeply nested formulas are rejected before recursion can exhaust the stack.
+    internal const int MaxInputLength = 4000;
+    internal const int MaxDepth = 64;
+
+    /// <summary>Controlled unwind thrown when a recursion limit is exceeded.</summary>
+    private sealed class FormulaLimitException : Exception { }
+
     // ---------------------------------------------------------------- public API
 
     /// <summary>Returns an <c>m:oMathPara</c> fragment for display math, or null to fall back to text.</summary>
@@ -19,11 +27,18 @@ internal static class LatexOmml
     {
         var nodes = ParseSafe(latex);
         if (nodes == null) return null;
-        var sb = new StringBuilder();
-        sb.Append("<m:oMathPara><m:oMathParaPr><m:jc m:val=\"").Append(jc).Append("\"/></m:oMathParaPr>");
-        WriteMathBody(sb, nodes);
-        sb.Append("</m:oMathPara>");
-        return sb.ToString();
+        try
+        {
+            var sb = new StringBuilder();
+            sb.Append("<m:oMathPara><m:oMathParaPr><m:jc m:val=\"").Append(jc).Append("\"/></m:oMathParaPr>");
+            WriteMathBody(sb, nodes);
+            sb.Append("</m:oMathPara>");
+            return sb.ToString();
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     /// <summary>Returns an <c>m:oMath</c> fragment for inline math, or null to fall back to text.</summary>
@@ -31,19 +46,27 @@ internal static class LatexOmml
     {
         var nodes = ParseSafe(latex);
         if (nodes == null) return null;
-        var sb = new StringBuilder();
-        WriteMathBody(sb, nodes);
-        return sb.ToString();
+        try
+        {
+            var sb = new StringBuilder();
+            WriteMathBody(sb, nodes);
+            return sb.ToString();
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     private static List<Node>? ParseSafe(string? latex)
     {
-        if (string.IsNullOrWhiteSpace(latex)) return null;
+        if (string.IsNullOrWhiteSpace(latex) || latex.Length > MaxInputLength) return null;
         var source = latex.Trim();
         if (source.Length >= 2 && source[0] == '$' && source[^1] == '$')
             source = source.Trim('$');
         else if (source.Length >= 2 && source[0] == '$' && source.IndexOf('$', 1) < 0)
             source = source[1..];
+        if (source.Length > MaxInputLength) return null;
         try
         {
             var parser = new Parser(source);
@@ -252,8 +275,9 @@ internal static class LatexOmml
 
     private static string Esc(string s)
     {
-        var sb = new StringBuilder(s.Length + 8);
-        foreach (var c in s)
+        var clean = StudyOffice.CleanXmlText(s);
+        var sb = new StringBuilder(clean.Length + 8);
+        foreach (var c in clean)
         {
             switch (c)
             {
@@ -275,17 +299,17 @@ internal static class LatexOmml
             var rows = SplitRows(nodes);
             var cols = rows.Count == 0 ? 0 : rows.Max(r => r.Count);
             if (rows.Count == 0) { sb.Append("</m:oMath>"); return; }
-            if (cols > 1) WriteMatrix(sb, rows, JustifyAlternating(cols));
-            else WriteEqArray(sb, rows.Select(r => r[0]).ToList());
+            if (cols > 1) WriteMatrix(sb, rows, JustifyAlternating(cols), 0);
+            else WriteEqArray(sb, rows.Select(r => r[0]).ToList(), 0);
         }
         else if (nodes.Any(n => n is AmpNode))
         {
             var cells = SplitCells(nodes);
-            WriteMatrix(sb, new List<List<RowNode>> { cells }, JustifyAlternating(cells.Count));
+            WriteMatrix(sb, new List<List<RowNode>> { cells }, JustifyAlternating(cells.Count), 0);
         }
         else
         {
-            WriteRow(sb, nodes);
+            WriteRow(sb, nodes, 0);
         }
         sb.Append("</m:oMath>");
     }
@@ -329,8 +353,15 @@ internal static class LatexOmml
         return cells;
     }
 
-    private static void WriteRow(StringBuilder sb, IEnumerable<Node> items)
+    private static int NextDepth(int depth)
     {
+        if (depth >= MaxDepth) throw new FormulaLimitException();
+        return depth + 1;
+    }
+
+    private static void WriteRow(StringBuilder sb, IEnumerable<Node> items, int depth)
+    {
+        depth = NextDepth(depth);
         var buffer = new StringBuilder();
         var hasStyle = false;
         var style = default(RunStyle);
@@ -355,28 +386,29 @@ internal static class LatexOmml
             else
             {
                 Flush();
-                WriteNode(sb, node);
+                WriteNode(sb, node, depth);
             }
         }
         Flush();
     }
 
-    private static void WriteNode(StringBuilder sb, Node node)
+    private static void WriteNode(StringBuilder sb, Node node, int depth)
     {
+        depth = NextDepth(depth);
         switch (node)
         {
             case TextNode text:
                 WriteRun(sb, text.Text, text.Style);
                 break;
             case RowNode row:
-                WriteRow(sb, row.Items);
+                WriteRow(sb, row.Items, depth);
                 break;
             case FracNode frac:
                 sb.Append("<m:f>");
                 if (frac.Type != "bar")
                     sb.Append("<m:fPr><m:type m:val=\"").Append(frac.Type).Append("\"/></m:fPr>");
-                WriteRowArg(sb, "m:num", frac.Num);
-                WriteRowArg(sb, "m:den", frac.Den);
+                WriteRowArg(sb, "m:num", frac.Num, depth);
+                WriteRowArg(sb, "m:den", frac.Den, depth);
                 sb.Append("</m:f>");
                 break;
             case SqrtNode sqrt:
@@ -388,32 +420,32 @@ internal static class LatexOmml
                 else
                 {
                     sb.Append("<m:radPr/>");
-                    WriteRowArg(sb, "m:deg", sqrt.Deg);
+                    WriteRowArg(sb, "m:deg", sqrt.Deg, depth);
                 }
-                WriteRowArg(sb, "m:e", sqrt.Body);
+                WriteRowArg(sb, "m:e", sqrt.Body, depth);
                 sb.Append("</m:rad>");
                 break;
             case ScriptNode script:
                 if (script.Sub != null && script.Sup != null)
                 {
                     sb.Append("<m:sSubSup>");
-                    WriteNodeArg(sb, "m:e", script.Base);
-                    WriteRowArg(sb, "m:sub", script.Sub);
-                    WriteRowArg(sb, "m:sup", script.Sup);
+                    WriteNodeArg(sb, "m:e", script.Base, depth);
+                    WriteRowArg(sb, "m:sub", script.Sub, depth);
+                    WriteRowArg(sb, "m:sup", script.Sup, depth);
                     sb.Append("</m:sSubSup>");
                 }
                 else if (script.Sub != null)
                 {
                     sb.Append("<m:sSub>");
-                    WriteNodeArg(sb, "m:e", script.Base);
-                    WriteRowArg(sb, "m:sub", script.Sub);
+                    WriteNodeArg(sb, "m:e", script.Base, depth);
+                    WriteRowArg(sb, "m:sub", script.Sub, depth);
                     sb.Append("</m:sSub>");
                 }
                 else
                 {
                     sb.Append("<m:sSup>");
-                    WriteNodeArg(sb, "m:e", script.Base);
-                    WriteRowArg(sb, "m:sup", script.Sup ?? new RowNode());
+                    WriteNodeArg(sb, "m:e", script.Base, depth);
+                    WriteRowArg(sb, "m:sup", script.Sup ?? new RowNode(), depth);
                     sb.Append("</m:sSup>");
                 }
                 break;
@@ -422,45 +454,45 @@ internal static class LatexOmml
                 if (delim.Bodies.Count > 1)
                     sb.Append("<m:sepChr m:val=\"").Append(Esc(delim.Sep ?? "|")).Append("\"/>");
                 sb.Append("<m:endChr m:val=\"").Append(Esc(delim.Close)).Append("\"/></m:dPr>");
-                foreach (var body in delim.Bodies) WriteRowArg(sb, "m:e", body);
+                foreach (var body in delim.Bodies) WriteRowArg(sb, "m:e", body, depth);
                 sb.Append("</m:d>");
                 break;
             case MatrixNode matrix:
-                WriteMatrix(sb, matrix.Rows, matrix.Justify);
+                WriteMatrix(sb, matrix.Rows, matrix.Justify, depth);
                 break;
             case EqArrayNode eqArray:
-                WriteEqArray(sb, eqArray.Rows);
+                WriteEqArray(sb, eqArray.Rows, depth);
                 break;
             case NaryNode nary:
                 sb.Append("<m:nary><m:naryPr><m:chr m:val=\"").Append(Esc(nary.Chr)).Append("\"/><m:limLoc m:val=\"").Append(nary.LimLoc).Append("\"/>");
                 if (nary.Sub == null || !HasContent(nary.Sub.Items)) sb.Append("<m:subHide m:val=\"1\"/>");
                 if (nary.Sup == null || !HasContent(nary.Sup.Items)) sb.Append("<m:supHide m:val=\"1\"/>");
                 sb.Append("</m:naryPr>");
-                WriteRowArg(sb, "m:sub", nary.Sub);
-                WriteRowArg(sb, "m:sup", nary.Sup);
-                WriteRowArg(sb, "m:e", nary.Body);
+                WriteRowArg(sb, "m:sub", nary.Sub, depth);
+                WriteRowArg(sb, "m:sup", nary.Sup, depth);
+                WriteRowArg(sb, "m:e", nary.Body, depth);
                 sb.Append("</m:nary>");
                 break;
             case AccentNode accent:
                 sb.Append("<m:acc><m:accPr><m:chr m:val=\"").Append(Esc(accent.Chr)).Append("\"/></m:accPr>");
-                WriteRowArg(sb, "m:e", accent.Body);
+                WriteRowArg(sb, "m:e", accent.Body, depth);
                 sb.Append("</m:acc>");
                 break;
             case BarNode bar:
                 sb.Append("<m:bar><m:barPr><m:pos m:val=\"").Append(bar.Pos).Append("\"/></m:barPr>");
-                WriteRowArg(sb, "m:e", bar.Body);
+                WriteRowArg(sb, "m:e", bar.Body, depth);
                 sb.Append("</m:bar>");
                 break;
             case GroupChrNode group:
                 sb.Append("<m:groupChr><m:groupChrPr><m:chr m:val=\"").Append(Esc(group.Chr)).Append("\"/><m:pos m:val=\"")
                     .Append(group.Pos).Append("\"/><m:vertJc m:val=\"").Append(group.VertJc).Append("\"/></m:groupChrPr>");
-                WriteRowArg(sb, "m:e", group.Body);
+                WriteRowArg(sb, "m:e", group.Body, depth);
                 sb.Append("</m:groupChr>");
                 break;
             case LimNode lim:
                 sb.Append(lim.Lower ? "<m:limLow>" : "<m:limUpp>");
-                WriteRowArg(sb, "m:e", lim.Base);
-                WriteRowArg(sb, "m:lim", lim.Lim);
+                WriteRowArg(sb, "m:e", lim.Base, depth);
+                WriteRowArg(sb, "m:lim", lim.Lim, depth);
                 sb.Append(lim.Lower ? "</m:limLow>" : "</m:limUpp>");
                 break;
             case EmptyNode:
@@ -470,8 +502,9 @@ internal static class LatexOmml
         }
     }
 
-    private static void WriteMatrix(StringBuilder sb, List<List<RowNode>> rows, IReadOnlyList<string> justify)
+    private static void WriteMatrix(StringBuilder sb, List<List<RowNode>> rows, IReadOnlyList<string> justify, int depth)
     {
+        depth = NextDepth(depth);
         if (rows.Count == 0) return;
         var cols = rows.Max(r => r.Count);
         if (cols == 0) return;
@@ -490,41 +523,44 @@ internal static class LatexOmml
         {
             if (row.Count == 0) continue;
             sb.Append("<m:mr>");
-            foreach (var cell in row) WriteRowArg(sb, "m:e", cell);
+            foreach (var cell in row) WriteRowArg(sb, "m:e", cell, depth);
             sb.Append("</m:mr>");
         }
         sb.Append("</m:m>");
     }
 
-    private static void WriteEqArray(StringBuilder sb, List<RowNode> rows)
+    private static void WriteEqArray(StringBuilder sb, List<RowNode> rows, int depth)
     {
+        depth = NextDepth(depth);
         if (rows.Count == 0) return;
         sb.Append("<m:eqArr>");
-        foreach (var row in rows) WriteRowArg(sb, "m:e", row);
+        foreach (var row in rows) WriteRowArg(sb, "m:e", row, depth);
         sb.Append("</m:eqArr>");
     }
 
-    private static void WriteRowArg(StringBuilder sb, string name, RowNode? row)
+    private static void WriteRowArg(StringBuilder sb, string name, RowNode? row, int depth)
     {
+        depth = NextDepth(depth);
         if (row == null || !HasContent(row.Items))
         {
             sb.Append('<').Append(name).Append("/>");
             return;
         }
         sb.Append('<').Append(name).Append('>');
-        WriteRow(sb, row.Items);
+        WriteRow(sb, row.Items, depth);
         sb.Append("</").Append(name).Append('>');
     }
 
-    private static void WriteNodeArg(StringBuilder sb, string name, Node? node)
+    private static void WriteNodeArg(StringBuilder sb, string name, Node? node, int depth)
     {
+        depth = NextDepth(depth);
         if (node == null)
         {
             sb.Append('<').Append(name).Append("/>");
             return;
         }
         sb.Append('<').Append(name).Append('>');
-        WriteNode(sb, node);
+        WriteNode(sb, node, depth);
         sb.Append("</").Append(name).Append('>');
     }
 
@@ -559,9 +595,26 @@ internal static class LatexOmml
         private int _i;
         private int _depth;
 
-        public Parser(string source) => _s = source;
+        public Parser(string source, int depth = 0) { _s = source; _depth = depth; }
 
         private bool Eof => _i >= _s.Length;
+
+        private DepthScope Enter()
+        {
+            if (++_depth > MaxDepth)
+            {
+                _depth--;
+                throw new FormulaLimitException();
+            }
+            return new DepthScope(this);
+        }
+
+        private readonly struct DepthScope : IDisposable
+        {
+            private readonly Parser _parser;
+            public DepthScope(Parser parser) => _parser = parser;
+            public void Dispose() => _parser._depth--;
+        }
 
         private void SkipWs()
         {
@@ -570,12 +623,14 @@ internal static class LatexOmml
 
         public List<Node> ParseAll()
         {
+            using var scope = Enter();
             var nodes = ParseSeq(stopAmp: false, stopRow: false, stopRight: false, stopMiddle: false, stopEnd: false);
             return nodes;
         }
 
         private List<Node> ParseSeq(bool stopAmp, bool stopRow, bool stopRight, bool stopMiddle, bool stopEnd)
         {
+            using var scope = Enter();
             var nodes = new List<Node>();
             while (true)
             {
@@ -623,6 +678,7 @@ internal static class LatexOmml
 
         private NaryNode ParseNary((string Chr, string LimLoc) info)
         {
+            using var scope = Enter();
             var nary = new NaryNode { Chr = info.Chr, LimLoc = info.LimLoc };
             for (var k = 0; k < 6; k++)
             {
@@ -656,6 +712,7 @@ internal static class LatexOmml
 
         private Node? ParseAtomWithScripts()
         {
+            using var scope = Enter();
             SkipWs();
             if (Eof) return null;
             var c = _s[_i];
@@ -706,15 +763,14 @@ internal static class LatexOmml
 
         private RowNode ParseArgRow()
         {
+            using var scope = Enter();
             SkipWs();
             var row = new RowNode();
             if (Eof) return row;
             if (_s[_i] == '{')
             {
                 _i++;
-                _depth++;
                 var items = ParseSeq(stopAmp: false, stopRow: false, stopRight: false, stopMiddle: false, stopEnd: false);
-                _depth--;
                 if (!Eof && _s[_i] == '}') _i++;
                 row.Items.AddRange(items);
                 return row;
@@ -758,15 +814,14 @@ internal static class LatexOmml
 
         private Node? ParseAtom()
         {
+            using var scope = Enter();
             SkipWs();
             if (Eof) return null;
             var c = _s[_i];
             if (c == '{')
             {
                 _i++;
-                _depth++;
                 var items = ParseSeq(stopAmp: false, stopRow: false, stopRight: false, stopMiddle: false, stopEnd: false);
-                _depth--;
                 if (!Eof && _s[_i] == '}') _i++;
                 return new RowNode(items);
             }
@@ -802,6 +857,7 @@ internal static class LatexOmml
 
         private Node ParseCommand()
         {
+            using var scope = Enter();
             var name = PeekCommandName();
             if (name.Length == 0)
             {
@@ -865,7 +921,7 @@ internal static class LatexOmml
                         {
                             var inner = _s[(_i + 1)..end];
                             _i = end + 1;
-                            sqrt.Deg = new RowNode(new Parser(inner).ParseAll());
+                            sqrt.Deg = new RowNode(new Parser(inner, _depth).ParseAll());
                         }
                     }
                     sqrt.Body = ParseArgRow();
@@ -1228,6 +1284,7 @@ internal static class LatexOmml
 
         private Node ParseLeft()
         {
+            using var scope = Enter();
             SkipWs();
             var open = ReadDelimiter();
             var delim = new DelimNode { Open = open };
@@ -1354,6 +1411,7 @@ internal static class LatexOmml
 
         private Node ParseEnvironment()
         {
+            using var scope = Enter();
             var env = ReadRawGroup().Trim();
             var spec = "";
             if (env == "array")
@@ -1470,6 +1528,7 @@ internal static class LatexOmml
 
         private void ApplyStyle(Node? node, bool upright = false, bool bold = false, bool italic = false, string? script = null)
         {
+            using var scope = Enter();
             switch (node)
             {
                 case TextNode text:

@@ -345,8 +345,10 @@ def create_app(token: str, vault: Vault, transport=None,
             by_kind[entry['kind']] = by_kind.get(entry['kind'], 0) + 1
             if entry['subject']:
                 by_subject[entry['subject']] = by_subject.get(entry['subject'], 0) + 1
+        # corrupt counts stored rows that could not be decrypted and were skipped, so damage stays visible.
         return dict(entries=entries, total=len(entries), byKind=by_kind, byKindLabels=KIND_LABELS,
-                    bySubject=dict(sorted(by_subject.items(), key=lambda item: (-item[1], item[0]))))
+                    bySubject=dict(sorted(by_subject.items(), key=lambda item: (-item[1], item[0]))),
+                    corrupt=data.get('corrupt', 0))
 
     @api.delete('/workspace/memories/{memory_id}')
     async def remove_memory(request: Request, memory_id: str):
