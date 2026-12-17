@@ -210,33 +210,45 @@
             </StackPanel>
         </Grid>
         <Grid x:Name="TaskArea" Grid.Column="1" Margin="30,22,30,20">
+            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
                 <RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
             </Grid.RowDefinitions>
-            <StackPanel Orientation="Horizontal" Margin="0,0,0,18">
-                <TextBlock Text="AI 教育工作台" FontSize="25" FontWeight="Bold"/>
+            <!-- Title and archive entry share one centerline: both children are centered in the
+                 same row, so the button can never sit lower or higher than the title text. -->
+            <StackPanel Grid.ColumnSpan="2" Orientation="Horizontal" Margin="0,0,0,18">
+                <TextBlock Text="AI 教育工作台" FontSize="25" FontWeight="Bold" VerticalAlignment="Center"/>
+                <!-- The header row sits inside the 60px window-chrome caption band. Without
+                     WindowChrome.IsHitTestVisibleInChrome the mouse click is swallowed by the caption
+                     drag area, and the old 7px top margin made the row taller than the title, so the
+                     mode bar jumped down whenever the coach mode appeared. -->
                 <Button x:Name="StudyArchiveButton" Click="StudyArchiveClick" Content="学习档案" Padding="12,6" FontSize="13"
-                        Margin="16,7,0,0" VerticalAlignment="Center" Foreground="{StaticResource Teal}"
+                        Margin="16,0,0,0" VerticalAlignment="Center" Foreground="{StaticResource Teal}"
                         BorderBrush="#B9D8D4" Background="#F2FAF8" Visibility="Collapsed"
+                        WindowChrome.IsHitTestVisibleInChrome="True"
                         ToolTip="查看学习方法论、学习者画像、周计划、进度、错题本与周报"
                         AutomationProperties.Name="学习档案" AutomationProperties.AutomationId="StudyArchiveButton"/>
+                <Button x:Name="WorkflowButton" Click="ToggleWorkflow" Content="子代理" Padding="12,6" FontSize="13"
+                        Margin="8,0,0,0" VerticalAlignment="Center" Foreground="{StaticResource Teal}"
+                        BorderBrush="#B9D8D4" Background="#F2FAF8" Visibility="Collapsed"
+                        WindowChrome.IsHitTestVisibleInChrome="True" ToolTip="管理主对话自动委派，查看任务与建议"/>
             </StackPanel>
-            <UniformGrid x:Name="Modes" Grid.Row="1" Rows="1" Margin="0,0,-9,16">
+            <UniformGrid x:Name="Modes" Grid.Row="1" Grid.ColumnSpan="2" Rows="1" Margin="0,0,-9,16">
                 <RadioButton x:Name="TutorMode" Style="{StaticResource Mode}" Tag="&#xE8BD;" Content="知识答疑" Checked="ModeChanged" SizeChanged="ModesResized"/>
                 <RadioButton Style="{StaticResource Mode}" Tag="&#xE8A5;" Content="备课设计" Checked="ModeChanged" SizeChanged="ModesResized"/>
                 <RadioButton Style="{StaticResource Mode}" Tag="&#xE70F;" Content="练习生成" Checked="ModeChanged" SizeChanged="ModesResized"/>
                 <RadioButton Style="{StaticResource Mode}" Tag="&#xE9D5;" Content="作业点评" Checked="ModeChanged" SizeChanged="ModesResized"/>
                 <RadioButton x:Name="CoachMode" Style="{StaticResource Mode}" Tag="&#xE82D;" Content="学习教练" Checked="ModeChanged" SizeChanged="ModesResized"/>
             </UniformGrid>
-            <Border x:Name="ModeAccent" Grid.Row="1" Width="36" Height="3" CornerRadius="1.5"
+            <Border x:Name="ModeAccent" Grid.Row="1" Grid.ColumnSpan="2" Width="36" Height="3" CornerRadius="1.5"
                     Background="{StaticResource Teal}" IsHitTestVisible="False"
                     HorizontalAlignment="Left" VerticalAlignment="Bottom" Margin="0,0,0,16">
                 <Border.RenderTransform>
                     <TranslateTransform x:Name="AccentOffset"/>
                 </Border.RenderTransform>
             </Border>
-            <Border x:Name="Composer">
+            <Border x:Name="Composer" Grid.ColumnSpan="2">
                 <Border.Style>
                     <Style TargetType="Border" BasedOn="{StaticResource Panel}">
                         <Setter Property="Grid.Row" Value="2"/>
@@ -446,7 +458,7 @@
                             <TextBlock x:Name="ChatWelcomeTitle" Text="今天想弄懂什么？" HorizontalAlignment="Center" FontSize="23" FontWeight="SemiBold" Margin="0,10,0,0"/>
                             <TextBlock x:Name="CoachWelcomeTitle" Visibility="Collapsed" Text="今天想怎么学？" HorizontalAlignment="Center" FontSize="23" FontWeight="SemiBold" Margin="0,10,0,0"/>
                             <TextBlock x:Name="CoachWelcomeSub" Visibility="Collapsed" Text="七步学习闭环：目标诊断 → 周计划 → 每日学习 → 主动回忆 → 批改归档 → 间隔复习 → 周复盘"
-                                       HorizontalAlignment="Center" Foreground="{StaticResource Muted}" FontSize="12" Margin="0,8,0,0"/>
+                                       HorizontalAlignment="Center" TextWrapping="Wrap" TextAlignment="Center" Foreground="{StaticResource Muted}" FontSize="12" Margin="0,8,0,0"/>
                         </StackPanel>
                         <TextBlock x:Name="EmptyText" Text="输入问题，或从示例开始" HorizontalAlignment="Center" Foreground="{StaticResource Muted}" Margin="0,10,0,0"/>
                         <StackPanel x:Name="ChatExamples" Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,22,0,0">
@@ -542,7 +554,8 @@
                     </Border>
                 </Grid>
             </Border>
-            <TextBlock Grid.Row="5" Text="内容由 AI 生成，请核对关键知识点。提交前请移除学生姓名、联系方式等个人信息。" Foreground="{StaticResource Muted}" Margin="0,12,0,0" FontSize="12" TextWrapping="Wrap" TextAlignment="Center"/>
+            <local:WorkflowSidebar x:Name="Workflow" Grid.Row="3" Grid.Column="1" Margin="14,0,0,0" Visibility="Collapsed"/>
+            <TextBlock Grid.Row="5" Grid.ColumnSpan="2" Text="内容由 AI 生成，请核对关键知识点。提交前请移除学生姓名、联系方式等个人信息。" Foreground="{StaticResource Muted}" Margin="0,12,0,0" FontSize="12" TextWrapping="Wrap" TextAlignment="Center"/>
         </Grid>
         <local:CaptionButtons Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Top"/>
         <local:StudentWorkspace x:Name="Study" Grid.Column="1" Margin="30,22,30,20" Visibility="Collapsed"/>

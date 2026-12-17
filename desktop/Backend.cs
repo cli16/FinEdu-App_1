@@ -23,7 +23,20 @@ internal record ModelInfo(string Id, string Name, string[] Levels, string? Defau
         return Levels.FirstOrDefault() ?? "none";
     }
 }
-internal record JobInfo(string Id, string State, string Answer, string Error, string? Reasoning = null);
+internal record WorkflowStep(string Role, string State, string Result, string Task)
+{
+    public string Title => Role switch
+    {
+        "main" => "主对话决策", "summary" => "主对话汇总", _ => Role
+    };
+    public string Status => State switch
+    {
+        "running" => "进行中", "completed" => "已完成", "cancelled" => "已取消",
+        "failed" => "失败", "skipped" => "已跳过", _ => "等待中"
+    };
+}
+internal record JobInfo(string Id, string State, string Answer, string Error, string? Reasoning = null,
+    WorkflowStep[]? Steps = null);
 internal record StudyRound(int Number, double Score, DateTimeOffset Time, string[] Topics, string[] Mistakes, string Feedback);
 internal record StudySnapshot(int Total, StudyRound[] Rounds, int ReportEnd, string Report, bool Generating);
 internal record MemoryEntry(string Id, string Kind, string KindLabel, string Content, string Subject,
@@ -118,13 +131,16 @@ internal sealed class Backend : IDisposable
     }
 
     public Task<JobInfo> Submit(string mode, string prompt, string model, string effort, CancellationToken ct,
-        IReadOnlyList<ChatTurn>? history = null)
+        IReadOnlyList<ChatTurn>? history = null, bool workflow = false)
     {
         // `history` is the already-completed turns of a tutor conversation, oldest first; it is
         // omitted entirely for one-shot tasks so their request body stays unchanged.
-        object payload = history is { Count: > 0 }
-            ? new { mode, prompt, model, effort, history }
-            : new { mode, prompt, model, effort };
+        var payload = new Dictionary<string, object>
+        {
+            ["mode"] = mode, ["prompt"] = prompt, ["model"] = model, ["effort"] = effort
+        };
+        if (history is { Count: > 0 }) payload["history"] = history;
+        if (workflow) payload["workflow"] = true;
         return Send<JobInfo>(HttpMethod.Post, "jobs", new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(payload))
         { Headers = { ContentType = new("application/json") } }, ct);
     }

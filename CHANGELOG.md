@@ -6,6 +6,8 @@
 
 ### 新增
 
+- **主对话自动委派 · 子代理工作流**：知识答疑、学习教练可在右侧栏为当前会话开启自动委派。主对话可直接回答，也可动态定义子代理的功能、数量和顺序，单轮最多 8 个，不限固定角色，同名任务分别保留结果。侧栏可查看任务、进度与建议、停止整轮。默认关闭，含决策和汇总每轮最多 10 次模型请求；仅最终回答可按原模式更新记忆或档案。增加离线工作流与侧栏回归测试。
+
 - **学习教练 + 学习方法论 Skill + 学习档案（仅学生）**：学生端新增第 5 个模式「学习教练」（仅 `student` 可见；`teacher` 提交 `mode=coach` 返回 403 `仅学生账户可使用学习教练。`），按 `backend/skills/study-coach/SKILL.md` 的「学习方法论 Skill」组织七步学习闭环（目标诊断 → 周计划 → 每日学习 → 主动回忆 → 批改归档 → 间隔复习 → 周复盘），支持多轮追问、教练欢迎区、六个快捷示例与「学习档案」入口。
   - 新增 `backend/study.py`：`load_skill` 加载并校验 Skill（frontmatter `name: study-coach` + `## 角色`/`## 七步流程`/`## 提问策略`/`## 批改 Rubric`/`## 文件更新规则` 五节）；`build_coach_prompt` 组装「Skill + `STUDY_POLICY` + 当前学习档案快照」注入教练系统提示词（画像/周计划各 ≤6000 字、进度 ≤4000 字、错题本 ≤6000 字，超出截断并追加 `…（内容过长，已截断）`；周报只列周次；空项 `（尚无）`；读取失败降级不阻塞回答）；`strip_study_markers` 在任何模式下剥离隐藏 `FINEDU_STUDY:` 行；`apply_study_ops` 只接受前 20 条指令，六种 op（`profile`/`plan`/`progress`/`mistake`/`review`/`report`）校验后写入白名单档案文件；`read_archive` 供 `GET /study/archive` 返回档案快照。
   - 学习档案由 AI 自动读写，位于 `%LOCALAPPDATA%\FinEduApp\workspaces\student\study-coach\`：`profile.md`、`plan/plan.md`、`progress/progress.json`、`mistakes/mistakes.csv`（UTF-8 BOM，Excel 友好）、`reports/<YYYY-Www>.md`（按周次倒序保留最新 12 份；导出的 `.docx` 不参与裁剪）。无手动编辑入口；周计划/周报先由教练给草案、经确认后写入；单份画像/周计划/周报 ≤20000 字，错题 500 条、任务 400 条、知识点掌握度 200 项；写入失败只记日志，不影响回答与任务状态。
@@ -75,6 +77,11 @@
 - `/status` 去掉 `remembered` 字段，改为返回 `{configured, loadError, stored}`（`stored` 表示密钥已按账户加密保存，仅本次运行时为 false）；密钥来源变化会取消进行中的任务并清空模型目录；`backend/agent.py` 的 401 文案改为「密钥无效，请检查环境变量后重启。」。
 - 左下角「密钥设置」按钮改为账户按钮（`AutomationId=Account`）：圆形内置头像 + 当前账户名（无障碍名称为 `已登录：<账户名>`），点击用于重连本地服务、重新登录或在两个 demo 账户间切换；`KeyState` 文案改为「已配置 · 账户绑定加密保存」/「尚未配置密钥（设置环境变量 FINEDU_DEEPSEEK_KEY 后重启）」/「密钥不可用，请检查环境变量 FINEDU_DEEPSEEK_KEY 后重启。」。
 - 既有 `tests/test_service.py`、`tests/test_framing.py` 同步到新凭据模型（登录时绑定密钥、移除 `/credential` 用例），新增「环境变量密钥按账户封装」「存储失败不影响本次会话」「解封失败报告 loadError」等用例；测试总数 30 → 42 → 43。
+
+### 修复
+
+- **「学习档案」按钮点不动、标题行把模式栏挤动**：主窗口使用 `WindowChrome CaptionHeight="60"`，标题行落在窗口框架的标题拖拽带内；「学习档案」按钮没有声明 `WindowChrome.IsHitTestVisibleInChrome="True"`，鼠标点击被标题带吞掉（UIA 的 `InvokePattern` 会绕过命中测试，因此自动化冒烟看不出问题，人工点击却毫无反应）。同时按钮原有的 `Margin="16,7,0,0"` 会把标题行撑得比标题高，进入/退出「学习教练」模式时整条模式栏被顶下移约 6px。现在按钮改为 `Margin="16,0,0,0"` + `VerticalAlignment="Center"`（标题行高度只由标题决定，模式栏不再随模式切换位移），并加上 `WindowChrome.IsHitTestVisibleInChrome="True"`（鼠标可正常点击）。
+  - `tests/ui_login.ps1` 新增 `Click-Mouse`（真实鼠标点击；UIA 调用绕过命中测试，覆盖不到标题带内的控件）与「进入教练模式时模式栏不得移动」的断言，使这类回归能被自动发现。
 
 ### 文档
 

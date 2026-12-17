@@ -418,6 +418,161 @@ class StudyApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([message['content'] for message in messages[1:]],
                              ['上一轮内容', '上一轮回答', '继续'])
 
+    async def test_workflow_sequential_read_only_and_bounded(self):
+        await self.login('student')
+        self.answers.extend([
+            'FINEDU_DELEGATE: [{"role":"diagnose","task":"检查易错点"},{"role":"plan","task":"安排十分钟"},'
+            '{"role":"practice","task":"给两道题"}]',
+            '先验证分配律 sk-unit-test-only\nFINEDU_STUDY: {"op":"profile","markdown":"不能写"}\n'
+            'FINEDU_MEMORY: {"kind":"goal","content":"不记忆"}\nFINEDU_GRADE: {}',
+            '练习十分钟' + '。' * 1500, '先做两题',
+            '教练建议\nFINEDU_STUDY: {"op":"plan","markdown":"确认后的计划"}'])
+        history = [{'role': 'user', 'content': '一次方程'}]
+        roles = ['diagnose', 'plan', 'practice']
+        job = await self.run_job('coach', workflow=True, history=history)
+        self.assertEqual(job['answer'], '教练建议')
+        self.assertEqual([s['role'] for s in job['steps']], ['main'] + roles + ['summary'])
+        self.assertTrue(all(s['state'] == 'completed' for s in job['steps']))
+        self.assertEqual(job['steps'][1]['result'], '先验证分配律 [已隐藏]')
+        self.assertLess(len(job['steps'][2]['result']), 1250)
+        self.assertEqual(job['steps'][-1]['result'], '')
+        self.assertEqual(len(self.calls), 5)
+        for i, call in enumerate(self.calls):
+            messages = call['messages']
+            self.assertEqual(messages[1], history[0])
+            self.assertEqual(call['model'], 'mock')
+            self.assertEqual(call['thinking'], {'type': 'disabled'})
+            self.assertNotIn('sk-unit-test-only', str(messages))
+            self.assertNotIn('FINEDU_', messages[-1]['content'])
+            self.assertEqual('当前学习档案' in messages[0]['content'], i in (0, 4))
+            self.assertEqual('FINEDU_DELEGATE:' in messages[0]['content'], i == 0)
+            if i in (1, 2, 3):
+                self.assertIn(job['steps'][i]['task'], messages[-1]['content'])
+            for prior in job['steps'][1:i]:
+                self.assertIn(prior['result'], messages[-1]['content'])
+        archive = (await self.client.get('/study/archive')).json()
+        self.assertEqual((archive['profile'], archive['plan'].strip()), ('', '确认后的计划'))
+        self.assertEqual((await self.client.get('/workspace/memories')).json()['total'], 0)
+        plain = await self.run_job('coach', answer='普通回答')
+        self.assertNotIn('steps', plain)
+        self.assertEqual(len(self.calls), 6)
+        self.assertEqual(self.calls[-1]['messages'][-1]['content'], '问题')
+
+    async def test_workflow_validation_and_owner(self):
+        await self.login('student')
+        data = dict(prompt='测试', model='mock', effort='none')
+        for mode, roles in [('coach', ['plan']), ('quiz', True), ('lesson', True), ('review', True)]:
+            response = await self.client.post('/jobs', json=dict(data, mode=mode, workflow=roles))
+            self.assertEqual(response.status_code, 422)
+        self.assertEqual(self.calls, [])
+        job = await self.run_job('coach', workflow=True)
+        self.assertEqual([s['role'] for s in job['steps']], ['main'])
+        self.assertEqual(len(self.calls), 1)
+        await self.login('teacher')
+        path = '/jobs/' + job['id']
+        self.assertEqual((await self.client.get(path)).status_code, 404)
+        self.assertEqual((await self.client.delete(path)).status_code, 404)
+        response = await self.client.post('/jobs', json=dict(data, mode='coach', workflow=True))
+        self.assertEqual(response.status_code, 403)
+        self.answers.extend(['FINEDU_DELEGATE: [{"role":"practice","task":"设计一道题"}]', '例题', '汇总'])
+        tutor = await self.run_job('tutor', workflow=True)
+        self.assertEqual(tutor['answer'], '汇总')
+        self.assertEqual(tutor['steps'][1]['task'], '设计一道题')
+        self.assertNotIn('当前学习档案', str(self.calls[1:]))
+
+    async def test_eight_dynamic_agents_preserve_same_role_results(self):
+        await self.login('student')
+        roles = ['反例构造', '反例构造', '几何证明', '代数验证', 'coach', 'review', 'progress', '边界核对']
+        assignments = [dict(role=role, task=f'检查第{i}种情况') for i, role in enumerate(roles)]
+        results = [f'检验结果{i}' for i in range(8)]
+        self.answers.extend(['FINEDU_DELEGATE: ' + json.dumps(assignments), *results, '综合结论'])
+        job = await self.run_job('tutor', workflow=True)
+        self.assertEqual(job['answer'], '综合结论')
+        self.assertEqual(len(self.calls), 10)
+        self.assertEqual([s['role'] for s in job['steps']], ['main', *roles, 'summary'])
+        self.assertEqual([s['result'] for s in job['steps'][1:-1]], results)
+        for call, assignment in zip(self.calls[1:-1], assignments, strict=True):
+            messages = call['messages']
+            self.assertIn('只读子代理', messages[0]['content'])
+            self.assertNotIn('FINEDU_', messages[0]['content'])
+            self.assertIn(json.dumps(assignment, ensure_ascii=False), messages[-1]['content'])
+        summary = self.calls[-1]['messages'][-1]['content']
+        notes = [dict(item, result=result) for item, result in zip(assignments, results, strict=True)]
+        self.assertIn(json.dumps(notes, ensure_ascii=False), summary)
+
+    async def test_ninth_agent_rejected_before_any_child_call(self):
+        await self.login('student')
+        self.answers.append('FINEDU_DELEGATE: ' + json.dumps(
+            [dict(role='核对', task=f'任务{i}') for i in range(9)]))
+        response = await self.client.post('/jobs', json=dict(mode='coach', prompt='测试', model='mock',
+                                                            effort='none', workflow=True))
+        path = '/jobs/' + response.json()['id']
+        async with asyncio.timeout(5):
+            while (job := (await self.client.get(path)).json())['state'] in ('queued', 'running'):
+                await asyncio.sleep(.01)
+        self.assertEqual(job['state'], 'failed')
+        self.assertEqual([s['role'] for s in job['steps']], ['main'])
+        self.assertEqual(len(self.calls), 1)
+
+    def test_bad_delegations_do_not_start_specialists(self):
+        for invalid in ['[]', 'not-json', '[{"role":"main","task":"test"}]',
+                        '[{"role":"plan","task":" "}]', '[{"role":"practice","task":"FINEDU_STUDY:"}]',
+                        '[{"role":" summary ","task":"a"}]', '[{"role":"  ","task":"a"}]',
+                        '[{"role":"FINEDU_MEMORY:","task":"a"}]', '[{"role":"a\\nb","task":"a"}]',
+                        json.dumps([dict(role='长' * 33, task='a')]),
+                        '[{"role":"diagnose","task":"a","file":"x"}]']:
+            with self.assertRaises(agent_module.AgentError):
+                agent_module.parse_delegation('FINEDU_DELEGATE: ' + invalid)
+
+    async def test_workflow_failure_stops_following_calls(self):
+        await self.login('student')
+        self.answers.extend(['FINEDU_DELEGATE: [{"role":"plan","task":"制定计划"},{"role":"diagnose","task":"校验"}]',
+                             '建议', 'FINEDU_STUDY: {"op":"profile","markdown":"不能写"}'])
+        response = await self.client.post('/jobs', json=dict(mode='coach', prompt='测试', model='mock',
+                                          effort='none', workflow=True))
+        path = '/jobs/' + response.json()['id']
+        async with asyncio.timeout(5):
+            while (job := (await self.client.get(path)).json())['state'] in ('queued', 'running'):
+                await asyncio.sleep(.01)
+        self.assertEqual(job['state'], 'failed')
+        self.assertEqual([s['state'] for s in job['steps']], ['completed', 'completed', 'failed', 'skipped'])
+        self.assertEqual(len(self.calls), 3)
+        self.assertNotIn('不能写', str(job))
+        self.assertEqual((await self.client.get('/study/archive')).json()['profile'], '')
+
+    async def test_workflow_cancel_and_timeout_share_parent_slot(self):
+        started = asyncio.Event()
+        async def blocked(request):
+            if 'FINEDU_DELEGATE:' in json.loads(request.content)['messages'][0]['content']:
+                return httpx.Response(200, json={'choices': [{'message': {'content':
+                    'FINEDU_DELEGATE: [{"role":"plan","task":"计划"}]'}}]})
+            started.set()
+            await asyncio.Event().wait()
+
+        async with httpx.AsyncClient(transport=httpx.MockTransport(blocked)) as client:
+            scheduler = agent_module.Scheduler(client, parallel=1, waiting=1, timeout=5)
+            def submit():
+                return scheduler.submit(b'sk-unit-test-only', 'coach', '测试',
+                                        agent_module.Generation('mock', 'none', None),
+                                        owner='student', workflow=True)
+            active = submit()
+            await asyncio.wait_for(started.wait(), 1)
+            queued = submit()
+            with self.assertRaises(asyncio.QueueFull):
+                submit()
+            self.assertEqual([s.state for s in active.steps], ['completed', 'running', 'queued'])
+            await scheduler.cancel(queued)
+            await scheduler.cancel(active)
+            for job in (active, queued):
+                self.assertEqual(job.state, 'cancelled')
+                self.assertTrue(all(s.state in ('completed', 'cancelled') for s in job.steps))
+                self.assertEqual(job.steps[-1].state, 'cancelled')
+            scheduler.timeout = .03
+            expired = submit()
+            await asyncio.wait_for(expired.task, 1)
+            self.assertEqual([s.state for s in expired.steps], ['completed', 'failed', 'skipped'])
+            self.assertIn('超时', expired.error)
+
     async def test_coach_job_updates_archive_and_strips_markers(self):
         await self.login('student')
         marker = 'FINEDU_STUDY:'

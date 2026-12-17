@@ -57,6 +57,8 @@ internal sealed class Entry(Mode mode, string prompt, string? owner) : INotifyPr
     public string Title => !string.IsNullOrWhiteSpace(customTitle) ? customTitle! : Prompt.ReplaceLineEndings(" ");
     public string Caption { get; } = $"{mode.Name} · {DateTime.Now:HH:mm}";
     public JobInfo Info => info;
+    public WorkflowStep[]? LastWorkflow { get; private set; }
+    public bool AutoDelegate { get; set; }
     public bool Active => info.State is "sending" or "queued" or "running";
     public string Label => info.State switch
     {
@@ -68,6 +70,9 @@ internal sealed class Entry(Mode mode, string prompt, string? owner) : INotifyPr
     {
         if (!Active) return; // An older poll must not undo a cancellation.
         info = value;
+        if (value.Steps is { Length: > 0 }) LastWorkflow = value.Steps;
+        else if (value.State == "failed" && LastWorkflow?.Any(s => s.State is "queued" or "running") == true)
+            LastWorkflow = LastWorkflow.Select(s => s.State is "queued" or "running" ? s with { State = "failed" } : s).ToArray();
         PropertyChanged?.Invoke(this, new(nameof(Label)));
     }
     /// <summary>Starts a new turn in an existing tutor conversation (the entry was completed).</summary>
@@ -136,6 +141,12 @@ public partial class MainWindow : Window
         Study.PreviewChanged += text => StudyPreview.Text = text;
         Study.Back += ShowTasks;
         Archive.Back += ShowTasks;
+        Workflow.Changed += () =>
+        {
+            if (Selected is { IsConversation: true } entry) entry.AutoDelegate = Workflow.Auto;
+            RefreshWorkflow();
+        };
+        Workflow.StopRequested += StopJob;
         History.PreviewMouseLeftButtonDown += (_, _) => ShowTasks();
         foreach (var button in new[] { NewTaskButton, Account, Settings })
         {
@@ -337,6 +348,8 @@ public partial class MainWindow : Window
         if (activeAccount != service.Username)
         {
             History.SelectedItem = null;
+            Workflow.SetConversation(false);
+            Workflow.Visibility = Visibility.Collapsed;
             Prompt.Clear();
         }
         activeAccount = service.Username;
@@ -594,6 +607,11 @@ public partial class MainWindow : Window
         var previous = Array.IndexOf(Options, mode);
         var index = Modes.Children.IndexOf((RadioButton)sender);
         mode = Options[index];
+        if (previous != index)
+        {
+            Workflow.Visibility = Visibility.Collapsed;
+            Workflow.SetConversation(Selected?.Mode == mode && Selected.AutoDelegate);
+        }
         // Picking another mode starts a task of that mode: do not keep an entry of the old mode
         // selected (its result would otherwise stay on screen while the composer targets the new mode).
         if (previous != index && Selected is { } selected && Array.IndexOf(Options, selected.Mode) != index)
@@ -636,6 +654,7 @@ public partial class MainWindow : Window
     {
         ShowTasks();
         History.SelectedItem = null;
+        Workflow.SetConversation(false);
         UpdateComposer();
         Render();
         ClearInput(sender, e);
@@ -678,6 +697,24 @@ public partial class MainWindow : Window
     }
 
     private void PromptChanged(object sender, TextChangedEventArgs e) => RefreshInput();
+
+    private void ToggleWorkflow(object sender, RoutedEventArgs e)
+    {
+        if (!Conversational || !CanShow(mode)) return;
+        Workflow.Visibility = Workflow.IsVisible ? Visibility.Collapsed : Visibility.Visible;
+        RefreshWorkflow();
+    }
+
+    private void RefreshWorkflow()
+    {
+        bool available = Conversational && CanShow(mode) && activeAccount != null;
+        WorkflowButton.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
+        var entry = available && Selected?.Owner == activeAccount && Selected?.Mode == mode ? Selected : null;
+        bool executing = entry is { Active: true, Info.Steps.Length: > 0 };
+        Workflow.ShowRun(entry?.LastWorkflow, executing);
+        WorkflowButton.Content = executing ? "子代理 · 执行中" :
+            Workflow.Auto ? "自动委派 · 最多 10 次请求" : "子代理";
+    }
 
     private void UpdateComposer()
     {
@@ -733,6 +770,7 @@ public partial class MainWindow : Window
         if (entries.Count(x => x.Active) >= MaxActiveTasks) { MessageBox.Show(this, "队列已满，请稍后再提交。"); return; }
 
         ChatTurn[] history = followUp ? BuildHistory(Selected!) : [];
+        bool workflow = Conversational && Workflow.Auto;
         Entry entry;
         if (followUp)
         {
@@ -740,7 +778,7 @@ public partial class MainWindow : Window
         }
         else
         {
-            entry = new Entry(mode, promptText, activeAccount);
+            entry = new Entry(mode, promptText, activeAccount) { AutoDelegate = workflow };
             entries.Insert(0, entry);
             if (entries.Count > MaxEntries) entries.Remove(entries.Last(x => !x.Active));
             History.SelectedItem = entry;
@@ -767,28 +805,33 @@ public partial class MainWindow : Window
         var ct = lifetime.Token;
         try
         {
-            ApplyUpdate(entry, await service.Submit(entry.Mode.Code, promptText, model.Id, effort, ct, history));
+            var submitted = await service.Submit(entry.Mode.Code, promptText, model.Id, effort, ct, history, workflow);
+            ApplyUpdate(entry, submitted);
             var failures = 0;
-            while (entry.Active && !entry.Dropped)
+            while (entry.Active && !entry.Dropped && entry.Info.Id == submitted.Id)
             {
                 await Task.Delay(750, ct);
-                if (!entry.Active || entry.Dropped) break;
+                if (!entry.Active || entry.Dropped || entry.Info.Id != submitted.Id) break;
                 if (entry.Owner != service.Username) continue;
                 try
                 {
-                    ApplyUpdate(entry, await service.Poll(entry.Info.Id, ct));
+                    var snapshot = await service.Poll(submitted.Id, ct);
+                    if (entry.Info.Id != submitted.Id) break;
+                    ApplyUpdate(entry, snapshot);
                     failures = 0;
                 }
                 catch (Exception ex) when (!ct.IsCancellationRequested && entry.Active)
                 {
+                    if (entry.Info.Id != submitted.Id) break;
                     if (++failures < 3) continue;
                     // Stop polling a job we can no longer observe; tell the backend to free its slot.
-                    try { await service.Cancel(entry.Info.Id, ct); } catch { }
+                    try { await service.Cancel(submitted.Id, ct); } catch { }
+                    if (entry.Info.Id != submitted.Id) break;
                     ApplyUpdate(entry, new("", "failed", "", ex is ServiceError ? ex.Message : "无法获取本地任务状态，请检查服务。"));
                     break;
                 }
             }
-            if (entry.Dropped && entry.Active)
+            if (entry.Dropped && entry.Active && entry.Info.Id == submitted.Id)
             {
                 try { await service.Cancel(entry.Info.Id, ct); } catch { }
             }
@@ -808,6 +851,11 @@ public partial class MainWindow : Window
     {
         var wasActive = entry.Active;
         entry.Update(info);
+        if (entry.Active && entry.Pending is { } waiting && info.Steps is { Length: > 0 } steps)
+        {
+            var current = steps.FirstOrDefault(s => s.State == "running");
+            waiting.Text = current == null ? "工作流排队中…" : $"正在进行：{current.Title}（{Array.IndexOf(steps, current) + 1}/{steps.Length}）…";
+        }
         if (wasActive && entry.Owner == "student" && entry.Mode.Code == "review" && entry.Info.State == "completed")
             Study.Refresh(reloadMemories: true);
         if (entry.Dropped) return;
@@ -847,6 +895,7 @@ public partial class MainWindow : Window
 
     private void SelectJob(object sender, SelectionChangedEventArgs e)
     {
+        Workflow.SetConversation(Selected?.AutoDelegate == true);
         if (Selected is { } item)
         {
             ShowTasks();
@@ -887,6 +936,7 @@ public partial class MainWindow : Window
     private void Render()
     {
         var item = Selected;
+        RefreshWorkflow();
         NoHistory.Visibility = History.HasItems ? Visibility.Collapsed : Visibility.Visible;
         var count = entries.Count(x => x.Active && x.Owner == activeAccount && CanShow(x.Mode));
         Counter.Text = count == 0 ? "" : $"{count} 个进行中";
@@ -944,7 +994,12 @@ public partial class MainWindow : Window
     private async void StopJob(object sender, RoutedEventArgs e)
     {
         if (Selected is not { Active: true } item) return;
-        try { ApplyUpdate(item, await service.Cancel(item.Info.Id, lifetime.Token)); }
+        var id = item.Info.Id;
+        try
+        {
+            var result = await service.Cancel(id, lifetime.Token);
+            if (item.Info.Id == id) ApplyUpdate(item, result);
+        }
         catch (Exception) { if (!lifetime.IsCancellationRequested) MessageBox.Show(this, "未能确认取消，请重试。"); }
     }
 

@@ -54,6 +54,54 @@ function Click($id) {
     (Find-Control $id).GetCurrentPattern([InvokePattern]::Pattern).Invoke()
 }
 
+function Click-Mouse($id) {
+    # A real mouse click. UIA Invoke bypasses hit-testing, so a control that lives inside the
+    # window-chrome caption band would pass the smoke test while the user cannot click it.
+    if (!('FinEduMouse' -as [type])) {
+        Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public class FinEduMouse {
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
+    [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(System.Drawing.Point point);
+    [DllImport("user32.dll")] public static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder name, int max);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+}
+'@ -ReferencedAssemblies System.Drawing
+    }
+    $element = Find-Control $id
+    $rect = $element.Current.BoundingRectangle
+    $x = [int]($rect.Left + $rect.Width / 2)
+    $y = [int]($rect.Top + $rect.Height / 2)
+    # Focus the top-level window: WPF children have no native handle of their own.
+    [FinEduMouse]::SetForegroundWindow([IntPtr]$root.Current.NativeWindowHandle) | Out-Null
+    Start-Sleep -Milliseconds 200
+    $window = $root.Current.BoundingRectangle
+    for ($attempt = 0; $attempt -lt 3; $attempt++) {
+        # Leave the control first: a tooltip that opened while the pointer rested on it would
+        # swallow the click.
+        [FinEduMouse]::SetCursorPos([int]($window.Left + 400), [int]($window.Top + 20)) | Out-Null
+        Start-Sleep -Milliseconds 250
+        [FinEduMouse]::SetCursorPos($x, $y) | Out-Null
+        Start-Sleep -Milliseconds 80
+        # Never click blind: the point must still belong to this app's window.
+        $owner = [uint32]0
+        $under = [FinEduMouse]::WindowFromPoint((New-Object System.Drawing.Point($x, $y)))
+        [FinEduMouse]::GetWindowThreadProcessId($under, [ref]$owner) | Out-Null
+        if ($owner -ne $app.Id) { throw "The click point is not over the FinEdu window (pid $owner)." }
+        $class = New-Object System.Text.StringBuilder 256
+        [FinEduMouse]::GetClassName($under, $class, 256) | Out-Null
+        if ($class.ToString() -like '*ToolWindow*') { Start-Sleep -Milliseconds 400; continue }
+        [FinEduMouse]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+        Start-Sleep -Milliseconds 80
+        [FinEduMouse]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+        return
+    }
+    throw "A tooltip covered the click target: $id"
+}
+
 function Sign-In($name, $password) {
     (Find-Control AccountBox).GetCurrentPattern([ValuePattern]::Pattern).SetValue($name)
     (Find-Control Password).GetCurrentPattern([ValuePattern]::Pattern).SetValue($password)
@@ -373,6 +421,7 @@ try {
     $transform.Resize($size.Width, $size.Height)
     Assert-Sidebar $false
     $teacherModes = Assert-Modes @('知识答疑','备课设计','练习生成','作业点评')
+    if (!(Is-Shown WorkflowButton)) { throw 'Tutor delegation missing.' }
     $teacherModes[1].GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
     $null = Wait-For { (Find-Control Question).Current.Name -eq '这节课要教什么？' } 'lesson mode'
     Click Example
@@ -414,14 +463,26 @@ try {
     (Find-Control Prompt).GetCurrentPattern([ValuePattern]::Pattern).SetValue('')
     $null = Wait-For { (Find-Control Hint).Current.Name -eq '和教练说你的学习目标，或粘贴你的作答…' } 'coach hint restored'
 
+    Click-Mouse WorkflowButton
+    $null = Wait-For { (Is-Shown AutoDelegate) -and (Find-Control WorkflowCost).Current.Name -like '*1 次请求*' } 'workflow defaults off'
+    (Find-Control AutoDelegate).GetCurrentPattern([TogglePattern]::Pattern).Toggle()
+    $null = Wait-For { (Find-Control WorkflowCost).Current.Name -like '*8 个子代理*最多 10 次请求' } 'workflow request count'
+    Save-Evidence '17-workflow.png'
+    Click WorkflowClose
+    $null = Wait-For { !(Is-Shown AutoDelegate) -and (Find-Control WorkflowButton).Current.Name -like '*10 次请求' } 'collapsed cost warning'
+
     # Back to the tutor conversation before opening the workspace (this session has no fixture yet).
     $studentModes[0].GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
     $null = Wait-For {
         (Find-VisibleText '今天想弄懂什么？') -and
         (Find-VisibleText '直接提问，或从下面的例子开始') -and
+        (Find-Control WorkflowButton).Current.Name -eq '子代理' -and !(Is-Shown AutoDelegate) -and
         !(Is-Shown StudyArchiveButton) -and
         (Find-VisibleByName '单利和复利有什么区别？')
     } 'tutor mode restored after coach'
+    $studentModes[3].GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
+    $null = Wait-For { (Find-Control WorkflowButton).Current.Name -eq '子代理' -and !(Is-Shown AutoDelegate) } 'workflow reset on mode change'
+    $studentModes[0].GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
 
     Click StudyButton
     $null = Wait-For { (Find-Control StudyCount).Current.Name -eq '共 0 次成绩' } 'empty student workspace'
@@ -471,6 +532,7 @@ try {
     $null = Wait-For { (Find-Control StudyPreview).Current.Name -like '*分配律*' } 'persistent report preview'
     # Learning coach in the seeded workspace: welcome, example chips, archive entry and preview.
     $studentModes = Assert-Modes @('知识答疑','练习生成','作业点评','学习教练')
+    $navTopBefore = $studentModes[0].Current.BoundingRectangle.Top
     $studentModes[3].GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
     $null = Wait-For {
         (Is-Shown CoachWelcomeTitle) -and
@@ -486,6 +548,10 @@ try {
         if (!(Find-VisibleByName $label)) { throw "Missing coach example: $label" }
     }
     if ((Find-Control Run).Current.Name -ne '发送问题') { throw 'Coach composer is not a conversation composer.' }
+    # The archive entry must not resize the header row: appearing may not move the mode bar.
+    if ([math]::Abs($studentModes[0].Current.BoundingRectangle.Top - $navTopBefore) -gt 1) {
+        throw 'The mode bar moved when the coach mode appeared.'
+    }
     Save-Preview 'images\FinEdu-coach.png'
     Save-Evidence '05-coach-welcome.png'
 
@@ -493,7 +559,7 @@ try {
     if (@(Get-AppWindows | Where-Object { $_.Current.Name -eq '学习档案' -or $_.Current.Name -like '周报 · *' }).Count -gt 0) {
         throw 'Archive or report window exists before opening the archive view.'
     }
-    Click StudyArchiveButton
+    Click-Mouse StudyArchiveButton
     $null = Wait-For {
         (Is-Shown ArchiveTab_reports) -and
         (Is-Shown ArchiveReportView_2026-W51) -and
@@ -643,7 +709,7 @@ try {
     Save-Evidence '16-archive-returned.png'
 
     # Reopening the archive always re-reads and starts again on the report list, never the old preview.
-    Click StudyArchiveButton
+    Click-Mouse StudyArchiveButton
     $null = Wait-For {
         try {
             (Is-Shown ArchiveReportView_2026-W51) -and

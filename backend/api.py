@@ -9,7 +9,7 @@ import httpx
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, StrictBool, field_validator, model_validator
 
 from .accounts import (AccountStore, Auth, InvalidPassword, Locked, Unavailable,
                        derive_secret_entropy, parse_password)
@@ -38,6 +38,7 @@ class Submission(BaseModel):
     model: str = Field(min_length=1, max_length=128)
     effort: str = Field(min_length=1, max_length=128)
     history: list[HistoryMessage] = Field(default_factory=list, max_length=24)
+    workflow: StrictBool = False
 
     @field_validator('prompt')
     @classmethod
@@ -47,10 +48,10 @@ class Submission(BaseModel):
         return prompt.strip()
 
     @model_validator(mode='after')
-    def history_only_for_multi_turn(self):
+    def validate_mode_options(self):
         # Only tutor and coach are conversations; one-shot tasks must not inherit stale context.
-        if self.mode not in ('tutor', 'coach') and self.history:
-            raise ValueError('History is only allowed for tutor and coach')
+        if self.mode not in ('tutor', 'coach') and (self.history or self.workflow):
+            raise ValueError('History and delegation require a conversation')
         return self
 
 
@@ -331,6 +332,7 @@ def create_app(token: str, vault: Vault, transport=None,
                     key, data.mode, data.prompt,
                     Generation(model.id, data.effort, model.limit),
                     history=[{'role': m.role, 'content': m.content} for m in data.history],
+                    workflow=data.workflow,
                     owner=owner, workspace=workspace if owner == 'student' else None).view()
             except asyncio.QueueFull:
                 raise HTTPException(429, '任务队列已满，请等待或取消其他任务。') from None
