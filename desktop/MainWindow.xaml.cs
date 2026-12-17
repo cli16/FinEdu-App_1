@@ -308,9 +308,10 @@ public partial class MainWindow : Window
                 {
                     service.Stop();
                     status = null;
+                    ApplyAccountModes();
                     SetAccountState("未登录");
-                    KeyState.Text = "尚未登录，点击左下角账户重新登录。";
-                    EmptyText.Text = "本地服务不可用，点击左下角「设置」重试";
+                    KeyState.Text = "尚未登录，请点击左下角账户重新登录。";
+                    EmptyText.Text = "尚未登录，请点击左下角账户重新登录。";
                     return false;
                 }
             }
@@ -364,7 +365,8 @@ public partial class MainWindow : Window
         AutomationProperties.SetName(Account, automationName ?? text);
     }
 
-    private bool CanShow(Mode option) => option.StudentOnly ? !teacher : (teacher || !option.TeacherOnly);
+    private bool CanShow(Mode option) =>
+        activeAccount != null && (option.StudentOnly ? activeAccount == "student" : (teacher || !option.TeacherOnly));
 
     private void ShowSharing(object sender, RoutedEventArgs e)
     {
@@ -416,6 +418,13 @@ public partial class MainWindow : Window
         }
         RefreshReminder();
         Study.Connect(activeAccount == "student" ? service : null, lifetime.Token);
+        var signedIn = activeAccount != null;
+        var revealModes = signedIn && Modes.Visibility != Visibility.Visible;
+        if (signedIn)
+        {
+            Modes.Visibility = Visibility.Visible;
+            ModeAccent.Visibility = Visibility.Visible;
+        }
         if (!CanShow(mode))
         {
             (teacher ? TutorMode : CoachMode).IsChecked = true;
@@ -430,6 +439,16 @@ public partial class MainWindow : Window
             var available = CanShow(Options[i]);
             button.IsEnabled = available;
             button.Visibility = available ? Visibility.Visible : Visibility.Collapsed;
+        }
+        if (!signedIn)
+        {
+            Modes.Visibility = Visibility.Collapsed;
+            ModeAccent.Visibility = Visibility.Collapsed;
+        }
+        else if (revealModes)
+        {
+            // The mode row was hidden while signed out; place the accent after its layout exists.
+            Dispatcher.BeginInvoke(new Action(() => PositionModeAccent(false)), DispatcherPriority.Loaded);
         }
         menuEntry = null;
         History.Items.Filter = item => item is Entry row && row.Owner == activeAccount && CanShow(row.Mode);
@@ -562,7 +581,13 @@ public partial class MainWindow : Window
         try
         {
             var dialog = new LoginWindow(service, lifetime.Token, this, service.Username);
-            if (dialog.ShowDialog() != true) return;
+            var result = dialog.ShowDialog();
+            if (dialog.LogoutRequested)
+            {
+                await LogoutAsync();
+                return;
+            }
+            if (result != true) return;
             ApplyAccountModes();
             status = await service.Status(lifetime.Token);
             await ShowStatusAsync();
@@ -571,6 +596,34 @@ public partial class MainWindow : Window
         {
             KeyState.Text = ex is ServiceError ? ex.Message : "切换账户失败，请重试。";
         }
+    }
+
+    private async Task LogoutAsync()
+    {
+        Account.IsEnabled = false;
+        Settings.IsEnabled = false;
+        try
+        {
+            await service.Logout(lifetime.Token);
+        }
+        catch (OperationCanceledException) when (lifetime.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (Exception)
+        {
+            // Tear down the local session even if the backend already forgot the token.
+        }
+        foreach (var entry in entries.Where(x => x.Active).ToList())
+            ApplyUpdate(entry, new("", "cancelled", "", "已退出登录，任务已取消。"));
+        status = null;
+        service.Stop();
+        ApplyAccountModes();
+        SetAccountState("未登录");
+        KeyState.Text = "已退出登录，点击左下角账户重新登录。";
+        ClearModels("已退出登录，请重新登录。");
+        RefreshInput();
+        if (await ReconnectAsync() && status != null) await ShowStatusAsync();
     }
 
     private async void OpenSettings(object sender, RoutedEventArgs e)
@@ -704,7 +757,9 @@ public partial class MainWindow : Window
 
     private void PositionModeAccent(bool animate)
     {
+        if (Modes.Visibility != Visibility.Visible) return;
         var button = (RadioButton)Modes.Children[Array.IndexOf(Options, mode)];
+        if (button.Visibility != Visibility.Visible) return;
         var center = button.TranslatePoint(new Point(button.ActualWidth / 2, 0), Modes);
         var target = center.X - ModeAccent.Width / 2;
         // Start from the visible position even if the previous slide is still running.
@@ -858,15 +913,17 @@ public partial class MainWindow : Window
         bool tutor = mode.Code == "tutor";
         bool coach = mode.Code == "coach";
         bool conversation = Conversational;
+        bool signedIn = activeAccount != null;
         TaskQuestion.Visibility = ClearButton.Visibility = TaskEmptyIcon.Visibility =
             conversation ? Visibility.Collapsed : Visibility.Visible;
         ChatActions.Visibility = ChatWelcome.Visibility = ChatExamples.Visibility =
-            conversation ? Visibility.Visible : Visibility.Collapsed;
-        ChatExamples.Visibility = tutor ? Visibility.Visible : Visibility.Collapsed;
-        CoachExamples.Visibility = coach ? Visibility.Visible : Visibility.Collapsed;
+            conversation && signedIn ? Visibility.Visible : Visibility.Collapsed;
+        ChatExamples.Visibility = tutor && signedIn ? Visibility.Visible : Visibility.Collapsed;
+        CoachExamples.Visibility = coach && signedIn ? Visibility.Visible : Visibility.Collapsed;
         ChatWelcomeTitle.Visibility = coach ? Visibility.Collapsed : Visibility.Visible;
         CoachWelcomeTitle.Visibility = CoachWelcomeSub.Visibility = coach ? Visibility.Visible : Visibility.Collapsed;
         StudyArchiveButton.Visibility = coach && activeAccount == "student" ? Visibility.Visible : Visibility.Collapsed;
+        Prompt.IsEnabled = signedIn;
         Question.Text = Following ? "你想继续追问什么？" : LessonDiscussion ? "想讨论哪节课？" : mode.Question;
         if (activeAccount == "student" && mode.Code == "review")
             Question.Text = "贴入原题和作答 · 每 5 次成绩自动调用 AI 评价";
@@ -874,7 +931,7 @@ public partial class MainWindow : Window
             ? (Following ? "继续追问…" : "直接提问、粘贴作答，或说说你的学习目标…")
             : LessonDiscussion ? (Following ? "继续讨论这节课…" : "输入年级、课题或想讨论的教学问题…")
             : tutor ? (Following ? "继续追问…" : "输入你的问题…") : "例如：" + mode.Example;
-        Example.Visibility = Following ? Visibility.Collapsed : Visibility.Visible;
+        Example.Visibility = Following || !signedIn ? Visibility.Collapsed : Visibility.Visible;
         Run.Style = (Style)FindResource(conversation ? "ChatSend" : "Primary");
         Run.Content = conversation ? (Following ? "发送追问" : "发送问题") : "提交任务   ↗";
         Run.ToolTip = conversation ? "发送 (Ctrl + Enter)" : null;
@@ -1165,11 +1222,13 @@ public partial class MainWindow : Window
         Answer.PlainMode = isFailed;
         if (Answer.Text != text) Answer.Text = text;
         Empty.Visibility = text.Length > 0 ? Visibility.Collapsed : Visibility.Visible;
-        EmptyText.Text = item == null
-            ? (coachIdle ? "可以直接提问，也可以从下面的示例开始"
-                : LessonDiscussion ? "聊聊教学目标、课堂活动，或学生可能遇到的难点"
-                : tutorIdle ? "直接提问，或从下面的例子开始" : "输入问题，或从示例开始")
-            : item.Active ? $"{item.Label}，可以继续新建任务" : "已取消，可编辑后重新提交";
+        EmptyText.Text = activeAccount == null
+            ? "尚未登录，请点击左下角账户重新登录。"
+            : item == null
+                ? (coachIdle ? "可以直接提问，也可以从下面的示例开始"
+                    : LessonDiscussion ? "聊聊教学目标、课堂活动，或学生可能遇到的难点"
+                    : tutorIdle ? "直接提问，或从下面的例子开始" : "输入问题，或从示例开始")
+                : item.Active ? $"{item.Label}，可以继续新建任务" : "已取消，可编辑后重新提交";
     }
 
     private async void StopJob(object sender, RoutedEventArgs e)

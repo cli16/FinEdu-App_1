@@ -72,6 +72,8 @@
             </Border>
             <TextBlock x:Name="Error" Foreground="#AB391F" FontSize="13" Margin="0,9,0,14" MinHeight="19" TextWrapping="Wrap"/>
             <DockPanel Height="44">
+                <Button x:Name="LogoutButton" Content="退出登录" Width="92" Margin="0,0,10,0"
+                        Visibility="Collapsed" Click="Logout" ToolTip="退出当前账户并取消进行中的任务"/>
                 <Button x:Name="CancelButton" Content="取消" IsCancel="True" Width="94" Margin="0,0,12,0"/>
                 <Button x:Name="LoginButton" Style="{StaticResource Primary}" Click="Submit" Content="登录" IsDefault="True"/>
             </DockPanel>

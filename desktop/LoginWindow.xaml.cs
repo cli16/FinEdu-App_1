@@ -10,6 +10,7 @@ public partial class LoginWindow : Window
     private readonly CancellationToken lifetime;
     private bool retryStartup;
     internal Status? SignedInStatus { get; private set; }
+    internal bool LogoutRequested { get; private set; }
 
     internal LoginWindow(Backend service, CancellationToken lifetime, MainWindow? owner = null, string? current = null)
     {
@@ -29,7 +30,11 @@ public partial class LoginWindow : Window
             Owner = owner;
             ShowInTaskbar = false;
             WindowStartupLocation = WindowStartupLocation.CenterOwner;
-            if (current != null) Headline.Text = "切换账户";
+            if (current != null)
+            {
+                Headline.Text = "切换账户";
+                LogoutButton.Visibility = Visibility.Visible;
+            }
         }
         var area = SystemParameters.WorkArea;
         if (owner != null || area.Width < Width || area.Height < Height)
@@ -80,6 +85,12 @@ public partial class LoginWindow : Window
         if (!IsEnabled) e.Cancel = true;
         else Password.Clear();
         base.OnClosing(e);
+    }
+
+    private void Logout(object sender, RoutedEventArgs e)
+    {
+        LogoutRequested = true;
+        DialogResult = false;
     }
 
     private async void Submit(object sender, RoutedEventArgs e)
