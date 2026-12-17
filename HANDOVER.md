@@ -90,7 +90,7 @@ Get-Process FinEduApp -ErrorAction SilentlyContinue
 
 ## 3. 接口契约（改一侧必须同步另一侧 + 测试）
 
-**共享平台（待接入）**：`desktop/SharingApi.cs` 通过现有双令牌回环客户端访问 `/sharing/v1`，生产路由未实现。见 [共享平台 API v1](docs/sharing-api.md) 的六个接口、身份同步边界和验收清单。切勿向远端直接转发本机令牌。上传使用 192000 字节 POST 分片，不放宽中间件请求限制。
+**共享平台（本机内存实现）**：`desktop/SharingApi.cs` 通过现有双令牌回环客户端访问 `/sharing/v1`；`backend/sharing.py` 在 `create_app` 中挂载六个本机路由，资源与待完成上传保存在进程内存，重启后清空。生产远端部署、远端身份绑定和持久文件存储仍未实现。见 [共享平台 API v1](docs/sharing-api.md) 的六个接口、身份同步边界和验收清单。切勿向远端直接转发本机令牌。上传使用 192000 字节 POST 分片，不放宽中间件请求限制。
 
 **进程握手**：`python -E -s -m backend` 启动后，stdout 第一行输出 `{"port": <int>, "session": "<token>"}`；之后不再写 stdout。会话令牌只放请求头，不进命令行/URL。
 

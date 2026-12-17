@@ -15,6 +15,7 @@ from .accounts import (AccountStore, Auth, InvalidPassword, Locked, Unavailable,
                        derive_secret_entropy, parse_password)
 from .agent import MAX_GENERATION_REQUESTS, AgentError, Generation, Model, Scheduler, list_models
 from .memory import KIND_LABELS, KINDS, MemoryClient, MemoryFailure, MemoryMCPServer, StorageFailure
+from .sharing import SharingService, add_sharing_routes
 from .study import StudyError, apply_study_ops, read_archive
 from .vault import Vault, dpapi, valid_key
 from .workspace import STORAGE_ERRORS, Workspace
@@ -63,6 +64,7 @@ def create_app(token: str, vault: Vault, transport=None,
     if not token:
         raise ValueError('Session token required')
     auth = Auth(accounts or AccountStore())
+    sharing = SharingService()
     account_lock = asyncio.Lock()
     credential_lock = asyncio.Lock()
     catalog_lock = asyncio.Lock()
@@ -77,6 +79,7 @@ def create_app(token: str, vault: Vault, transport=None,
         while True:
             await asyncio.sleep(60)
             scheduler.prune()
+            sharing.cleanup()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -134,6 +137,8 @@ def create_app(token: str, vault: Vault, transport=None,
 
     def bearer(request: Request) -> bytes:
         return request.headers.get('X-FinEdu-Auth', '').encode('utf-8')
+
+    add_sharing_routes(api, auth, bearer, sharing)
 
     @api.get('/auth/state')
     async def auth_state(request: Request):
@@ -212,6 +217,7 @@ def create_app(token: str, vault: Vault, transport=None,
     @api.delete('/auth/logout')
     async def logout(request: Request):
         nonlocal key, load_error, credential_revision, catalog, sealed
+        await sharing.revoke_session(bearer(request))
         auth.logout(bearer(request))
         async with credential_lock:
             await scheduler.cancel_all()
