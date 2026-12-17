@@ -602,6 +602,15 @@ public partial class MainWindow : Window
     {
         Account.IsEnabled = false;
         Settings.IsEnabled = false;
+        CancelSend();
+        // Cancel local work before revoking the token: otherwise an in-flight request can
+        // come back 401 and repaint the entry as an auth failure instead of a logout cancellation.
+        foreach (var entry in entries.Where(x => x.Active).ToList())
+            ApplyUpdate(entry, new("", "cancelled", "", "已退出登录，任务已取消。"));
+        status = null;
+        Prompt.IsEnabled = false;
+        RefreshInput();
+        KeyState.Text = "正在退出登录…";
         try
         {
             await service.Logout(lifetime.Token);
@@ -614,9 +623,6 @@ public partial class MainWindow : Window
         {
             // Tear down the local session even if the backend already forgot the token.
         }
-        foreach (var entry in entries.Where(x => x.Active).ToList())
-            ApplyUpdate(entry, new("", "cancelled", "", "已退出登录，任务已取消。"));
-        status = null;
         service.Stop();
         ApplyAccountModes();
         SetAccountState("未登录");
@@ -1025,6 +1031,7 @@ public partial class MainWindow : Window
         try
         {
             var submitted = await service.Submit(entry.Mode.Code, promptText, model.Id, effort, ct, history, workflow, coach);
+            if (!entry.Active) return;
             ApplyUpdate(entry, submitted);
             var failures = 0;
             while (entry.Active && !entry.Dropped && entry.Info.Id == submitted.Id)
@@ -1035,7 +1042,7 @@ public partial class MainWindow : Window
                 try
                 {
                     var snapshot = await service.Poll(submitted.Id, ct);
-                    if (entry.Info.Id != submitted.Id) break;
+                    if (!entry.Active || entry.Info.Id != submitted.Id) break;
                     ApplyUpdate(entry, snapshot);
                     failures = 0;
                 }
