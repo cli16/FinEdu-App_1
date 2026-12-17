@@ -320,7 +320,7 @@ public partial class MainWindow : Window
         Archive.Visibility = Visibility.Collapsed;
         TaskArea.Visibility = Visibility.Collapsed;
         Study.Visibility = Visibility.Visible;
-        Study.Refresh();
+        Study.Refresh(reloadMemories: true);
     }
 
     private void ShowTasks()
@@ -809,7 +809,7 @@ public partial class MainWindow : Window
         var wasActive = entry.Active;
         entry.Update(info);
         if (wasActive && entry.Owner == "student" && entry.Mode.Code == "review" && entry.Info.State == "completed")
-            Study.Refresh();
+            Study.Refresh(reloadMemories: true);
         if (entry.Dropped) return;
         if (entry.Mode.Code == "quiz" && !entry.IsConversation) EnsureDelivery(entry);
         if (entry.IsConversation && entry.Pending is { } pending && !entry.Active)

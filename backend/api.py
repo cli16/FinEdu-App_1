@@ -9,7 +9,7 @@ import httpx
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from .accounts import (AccountStore, Auth, InvalidPassword, Locked, Unavailable,
                        derive_secret_entropy, parse_password)
@@ -45,6 +45,13 @@ class Submission(BaseModel):
         if not prompt.strip():
             raise ValueError('Empty prompt')
         return prompt.strip()
+
+    @model_validator(mode='after')
+    def history_only_for_multi_turn(self):
+        # Only tutor and coach are conversations; one-shot tasks must not inherit stale context.
+        if self.mode not in ('tutor', 'coach') and self.history:
+            raise ValueError('History is only allowed for tutor and coach')
+        return self
 
 
 def create_app(token: str, vault: Vault, transport=None,

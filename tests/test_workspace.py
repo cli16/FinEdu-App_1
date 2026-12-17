@@ -50,7 +50,8 @@ class StudyTests(unittest.IsolatedAsyncioTestCase):
 
     async def provider(self, request):
         if request.url.path == '/models':
-            return httpx.Response(200, json={'data': [{'id': 'mock'}]})
+            return httpx.Response(200, json={'data': [{
+                'id': 'mock', 'input_modalities': ['text'], 'output_modalities': ['text']}]})
         body = json.loads(request.content)
         messages = body['messages']
         if '五轮记录' in messages[0]['content']:

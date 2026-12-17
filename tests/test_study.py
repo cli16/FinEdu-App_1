@@ -2,7 +2,10 @@ import asyncio
 import json
 import os
 import tempfile
+import threading
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -299,6 +302,52 @@ class StudyStoreTests(unittest.TestCase):
                 unreadable = build_coach_prompt(root)
             self.assertIn('（无法读取学习档案）', unreadable)
 
+    def test_concurrent_study_ops_do_not_lose_updates(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            real_write = study._write_atomic
+            state_lock = threading.Lock()
+            overlap = peak = 0
+
+            def slow_write(path, text):
+                nonlocal overlap, peak
+                with state_lock:
+                    overlap += 1
+                    peak = max(peak, overlap)
+                try:
+                    time.sleep(0.01)
+                    real_write(path, text)
+                finally:
+                    with state_lock:
+                        overlap -= 1
+
+            auto_entry = {key: value for key, value in mistake_entry().items() if key != 'id'}
+
+            def coach(index):
+                return apply_study_ops(root, [
+                    {'op': 'progress', 'streak': index + 1,
+                     'tasks': [{'date': '2026-12-16', 'topic': f'知识点 {index}', 'status': 'done'}],
+                     'mastery': {f'知识点 {index}': 0.5}},
+                    {'op': 'mistake', 'entry': {**auto_entry, 'topic': f'错题 {index}'}},
+                    {'op': 'report', 'week': f'2026-W{index + 1:02d}', 'markdown': f'# 周报 {index}'},
+                ])
+
+            with patch.object(study, '_write_atomic', side_effect=slow_write):
+                with ThreadPoolExecutor(max_workers=6) as pool:
+                    results = list(pool.map(coach, range(6)))
+
+            archive = read_archive(root)
+            self.assertEqual(peak, 1, 'archive writes overlapped')
+            self.assertEqual([len(result) for result in results], [3] * 6)
+            self.assertEqual(sorted(task['topic'] for task in archive['progress']['tasks']),
+                             sorted(f'知识点 {index}' for index in range(6)))
+            self.assertEqual(sorted(archive['progress']['mastery']),
+                             sorted(f'知识点 {index}' for index in range(6)))
+            self.assertEqual(sorted(row['id'] for row in archive['mistakes']),
+                             [f'{index:03d}' for index in range(1, 7)])
+            self.assertEqual(sorted(report['week'] for report in archive['reports']),
+                             [f'2026-W{index + 1:02d}' for index in range(6)])
+
 
 class StudyApiTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
@@ -310,7 +359,8 @@ class StudyApiTests(unittest.IsolatedAsyncioTestCase):
 
         async def provider(request):
             if request.url.path == '/models':
-                return httpx.Response(200, json={'data': [{'id': 'mock'}]})
+                return httpx.Response(200, json={'data': [{
+                    'id': 'mock', 'input_modalities': ['text'], 'output_modalities': ['text']}]})
             self.calls.append(json.loads(request.content))
             text = self.answers.pop(0) if self.answers else '好的'
             return httpx.Response(200, json={'choices': [{'finish_reason': 'stop',
@@ -334,10 +384,11 @@ class StudyApiTests(unittest.IsolatedAsyncioTestCase):
         self.client.headers['X-FinEdu-Auth'] = response.json()['token']
         await self.client.get('/models')
 
-    async def run_job(self, mode, *, prompt='问题', answer=None):
+    async def run_job(self, mode, *, prompt='问题', answer=None, **extra):
         if answer is not None:
             self.answers.append(answer)
-        response = await self.client.post('/jobs', json=dict(mode=mode, prompt=prompt, model='mock', effort='none'))
+        response = await self.client.post('/jobs', json=dict(
+            mode=mode, prompt=prompt, model='mock', effort='none', **extra))
         self.assertEqual(response.status_code, 202, response.text)
         path = '/jobs/' + response.json()['id']
         for _ in range(250):
@@ -347,6 +398,25 @@ class StudyApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotEqual(job['state'], 'failed', job)
             await asyncio.sleep(.01)
         self.fail('Job timeout')
+
+    async def test_history_is_only_accepted_for_multi_turn_modes(self):
+        await self.login('student')
+        history = [{'role': 'user', 'content': '上一轮内容'},
+                   {'role': 'assistant', 'content': '上一轮回答'}]
+        for mode in ('lesson', 'quiz', 'review'):
+            response = await self.client.post('/jobs', json={
+                'mode': mode, 'prompt': '问题', 'model': 'mock', 'effort': 'none', 'history': history})
+            self.assertEqual((response.status_code, response.json()['detail']),
+                             (422, '请检查任务类型、输入长度、对话历史及所选模型参数。'), mode)
+        self.assertEqual(self.calls, [])
+        accepted = await self.run_job('quiz', prompt='问题', answer='回答', history=[])
+        self.assertEqual(accepted['answer'], '回答')
+        for mode in ('tutor', 'coach'):
+            job = await self.run_job(mode, prompt='继续', answer='回答', history=history)
+            self.assertEqual(job['answer'], '回答')
+            messages = self.calls[-1]['messages']
+            self.assertEqual([message['content'] for message in messages[1:]],
+                             ['上一轮内容', '上一轮回答', '继续'])
 
     async def test_coach_job_updates_archive_and_strips_markers(self):
         await self.login('student')

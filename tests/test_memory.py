@@ -376,7 +376,8 @@ class MemoryApiTests(unittest.IsolatedAsyncioTestCase):
 
         async def provider(request):
             if request.url.path == '/models':
-                return httpx.Response(200, json={'data': [{'id': 'mock'}]})
+                return httpx.Response(200, json={'data': [{
+                    'id': 'mock', 'input_modalities': ['text'], 'output_modalities': ['text']}]})
             self.calls.append(json.loads(request.content))
             text = self.answers.pop(0) if self.answers else '好的'
             return httpx.Response(200, json={'choices': [{'finish_reason': 'stop',

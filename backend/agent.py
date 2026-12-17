@@ -68,12 +68,16 @@ async def list_models(client: httpx.AsyncClient, key: bytes) -> dict[str, Model]
         return (isinstance(value, str) and secret not in value
                 and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}', value))
 
+    def supports_text(value):
+        return isinstance(value, list) and 'text' in value
+
     models = {}
     for item in payload['data']:
         if not isinstance(item, dict) or not valid_id(item.get('id')):
             continue
-        if any('text' not in item[field] for field in ('input_modalities', 'output_modalities')
-               if isinstance(item.get(field), list)):
+        # An entry without both modality lists is incomplete, not an implicit text model.
+        if not (supports_text(item.get('input_modalities'))
+                and supports_text(item.get('output_modalities'))):
             continue
         model_id = item['id']
         name = item.get('name')

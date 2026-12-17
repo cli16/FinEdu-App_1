@@ -28,6 +28,7 @@ public partial class StudentWorkspace : UserControl
     private Backend? service;
     private CancellationToken token;
     private int session, request, pageEnd, selected, memoryRequest;
+    private CancellationTokenSource? memoryLoad;
     private StudyRound[] rounds = [];
     private MemoryEntry[] memories = [];
     private bool busy;
@@ -41,6 +42,9 @@ public partial class StudentWorkspace : UserControl
         session++;
         request++;
         memoryRequest++;
+        memoryLoad?.Cancel();
+        memoryLoad?.Dispose();
+        memoryLoad = null;
         service = backend;
         token = ct;
         pageEnd = selected = 0;
@@ -61,15 +65,16 @@ public partial class StudentWorkspace : UserControl
         EmptyTrend.Visibility = Visibility.Visible;
         Trend.Children.Clear();
         PreviewChanged?.Invoke("每 5 次成绩生成阶段评价");
-        if (backend != null) Refresh();
+        if (backend != null) Refresh(0, reloadMemories: true);
     }
 
-    internal async void Refresh(int end = 0)
+    internal async void Refresh(int end = 0, bool reloadMemories = false)
     {
         if (service is not { } api) return;
         var id = ++request;
         var ct = token;
-        _ = LoadMemoriesAsync();
+        // Polling only watches the report job; reload memories only when the caller knows they changed.
+        if (reloadMemories) _ = LoadMemoriesAsync();
         try
         {
             do
@@ -179,12 +184,21 @@ public partial class StudentWorkspace : UserControl
         return brush;
     }
 
+    /// <summary>Replaces any in-flight memory request and links the new one to the workspace lifetime.</summary>
+    private CancellationToken BeginMemoryRequest()
+    {
+        memoryLoad?.Cancel();
+        memoryLoad?.Dispose();
+        memoryLoad = CancellationTokenSource.CreateLinkedTokenSource(token);
+        return memoryLoad.Token;
+    }
+
     private async Task LoadMemoriesAsync()
     {
         if (service is not { } api) return;
         var version = session;
         var id = ++memoryRequest;
-        var ct = token;
+        var ct = BeginMemoryRequest();
         try
         {
             var data = await api.Memories(ct);
@@ -197,6 +211,14 @@ public partial class StudentWorkspace : UserControl
             ShowMemoryLoadFailure();
         }
         catch (Exception) { }
+        finally
+        {
+            if (id == memoryRequest)
+            {
+                memoryLoad?.Dispose();
+                memoryLoad = null;
+            }
+        }
     }
 
     /// <summary>Re-reads the memory list after a delete. Keeps the current status text when it succeeds.</summary>
@@ -204,7 +226,7 @@ public partial class StudentWorkspace : UserControl
     {
         if (service is not { } api) return;
         var id = ++memoryRequest;
-        var ct = token;
+        var ct = BeginMemoryRequest();
         try
         {
             var data = await api.Memories(ct);
@@ -216,6 +238,14 @@ public partial class StudentWorkspace : UserControl
             ShowMemoryLoadFailure();
         }
         catch (Exception) { }
+        finally
+        {
+            if (id == memoryRequest)
+            {
+                memoryLoad?.Dispose();
+                memoryLoad = null;
+            }
+        }
     }
 
     private void ShowMemoryLoadFailure()
@@ -375,6 +405,6 @@ public partial class StudentWorkspace : UserControl
 
     private void ResizeChart(object sender, SizeChangedEventArgs e) => DrawChart();
     private void ShowOlder(object sender, RoutedEventArgs e) => Refresh(rounds[0].Number - 1);
-    private void ShowNewer(object sender, RoutedEventArgs e) => Refresh(rounds[^1].Number + 10);
+    private void ShowNewer(object sender, RoutedEventArgs e) => Refresh(rounds[^1].Number + 10, reloadMemories: true);
     private void GoBack(object sender, RoutedEventArgs e) => Back?.Invoke();
 }

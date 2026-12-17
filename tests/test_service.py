@@ -12,7 +12,8 @@ from uuid import uuid4
 import httpx
 
 from backend.accounts import AccountStore
-from backend.agent import REASONING_CLIPPED, REASONING_LIMIT, Generation, Scheduler
+from backend.agent import (REASONING_CLIPPED, REASONING_LIMIT, AgentError, Generation, Scheduler,
+                           list_models)
 from backend.api import SECRET_ENV, create_app
 from backend.vault import Vault, dpapi
 
@@ -76,8 +77,10 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
                      'max_output_tokens': 393216, 'input_modalities': ['text'],
                      'output_modalities': ['text'],
                      'effort': self.effort},
-                    {'id': 'test-text-model', 'name': 'Test Text'},
+                    {'id': 'test-text-model', 'name': 'Test Text', 'input_modalities': ['text'],
+                     'output_modalities': ['text']},
                     {'id': 'not-text', 'output_modalities': ['audio']},
+                    {'id': 'missing-fields'},
                 ]})
             self.requests.append(request)
             await self.release.wait()
@@ -159,6 +162,7 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
         catalog = await self.client.get('/models')
         self.assertEqual(catalog.status_code, 200)
         first, second = catalog.json()['models']
+        self.assertEqual([first['id'], second['id']], ['test-reasoning-model', 'test-text-model'])
         self.assertEqual(first['levels'], ['low', 'high', 'max'])
         self.assertEqual(first['defaultLevel'], 'high')
         self.assertEqual(first['limit'], 393216)
@@ -176,6 +180,33 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((body['model'], body['reasoning_effort'], body['max_tokens']),
                          (first['id'], 'max', 393216))
         self.assertEqual(body['thinking'], {'type': 'enabled'})
+
+    async def test_model_catalog_requires_text_input_and_output_modalities(self):
+        async def catalog(data):
+            async def provider(request):
+                return httpx.Response(200, json={'data': data})
+
+            async with httpx.AsyncClient(transport=httpx.MockTransport(provider)) as client:
+                return await list_models(client, KEY)
+
+        models = await catalog([
+            {'id': 'valid', 'input_modalities': ['image', 'text'], 'output_modalities': ['text']},
+            {'id': 'missing-fields'},
+            {'id': 'missing-input', 'output_modalities': ['text']},
+            {'id': 'missing-output', 'input_modalities': ['text']},
+            {'id': 'input-not-list', 'input_modalities': 'text', 'output_modalities': ['text']},
+            {'id': 'output-not-list', 'input_modalities': ['text'], 'output_modalities': {'text': True}},
+            {'id': 'image-only', 'input_modalities': ['image'], 'output_modalities': ['text']},
+            {'id': 'audio-output', 'input_modalities': ['text'], 'output_modalities': ['audio']},
+        ])
+        self.assertEqual(list(models), ['valid'])
+        self.assertEqual(models['valid'].name, 'valid')
+        with self.assertRaises(AgentError) as caught:
+            await catalog([
+                {'id': 'missing-fields'},
+                {'id': 'image-only', 'input_modalities': ['image'], 'output_modalities': ['audio']},
+            ])
+        self.assertEqual(str(caught.exception), '未找到可用的文本模型，请刷新重试。')
 
     async def test_effort_levels_follow_provider_on_refresh(self):
         await self.configure()

@@ -14,6 +14,7 @@ import logging
 import os
 import re
 import tempfile
+import threading
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -419,9 +420,32 @@ def _prune_reports(directory: Path):
             logger.warning('Could not prune an old study report file.')
 
 
+_ARCHIVE_LOCKS: dict[str, threading.Lock] = {}
+_ARCHIVE_LOCKS_GUARD = threading.Lock()
+
+
+def _archive_write_lock(root) -> threading.Lock:
+    """Return the lock that serializes study archive writes for one student workspace.
+
+    The backend is a single process, so a per-workspace threading lock is enough. A future
+    multi-process backend would need a file lock or transactional storage instead.
+    """
+    key = os.path.normcase(os.path.realpath(os.path.abspath(str(archive_root(root)))))
+    with _ARCHIVE_LOCKS_GUARD:
+        return _ARCHIVE_LOCKS.setdefault(key, threading.Lock())
+
+
 def apply_study_ops(root, ops) -> list[str]:
-    """Validate and apply hidden study ops to the workspace files (best effort, never raises)."""
-    base = archive_root(root)
+    """Validate and apply hidden study ops to the workspace files (best effort, never raises).
+
+    The whole read-merge-write sequence is serialized per workspace so concurrent coach jobs
+    cannot overwrite each other's updates to progress.json or mistakes.csv.
+    """
+    with _archive_write_lock(root):
+        return _apply_study_ops(archive_root(root), ops)
+
+
+def _apply_study_ops(base: Path, ops) -> list[str]:
     applied: list[str] = []
     for op in list(ops)[:MAX_OPS]:
         if not isinstance(op, dict):
