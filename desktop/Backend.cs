@@ -37,7 +37,7 @@ internal record WorkflowStep(string Role, string State, string Result, string Ta
 }
 internal record ArchiveDraft(string Kind, string Week, string Text);
 internal record JobInfo(string Id, string State, string Answer, string Error, string? Reasoning = null,
-    WorkflowStep[]? Steps = null, ArchiveDraft[]? Drafts = null);
+    WorkflowStep[]? Steps = null, ArchiveDraft[]? Drafts = null, string? Suggestion = null);
 internal record StudyRound(int Number, double Score, DateTimeOffset Time, string[] Topics, string[] Mistakes, string Feedback);
 internal record StudySnapshot(int Total, StudyRound[] Rounds, int ReportEnd, string Report, bool Generating);
 internal record MemoryEntry(string Id, string Kind, string KindLabel, string Content, string Subject,

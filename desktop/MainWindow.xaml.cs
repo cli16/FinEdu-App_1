@@ -69,6 +69,35 @@ internal sealed class Entry(Mode mode, string prompt, string? owner) : INotifyPr
     public bool AutomaticSave { get; set; }
     public string? DraftResult { get; set; }
     public bool DraftError { get; set; }
+    private string? suggestion;
+    private string? suggestionJobId;
+    private bool suggestionClosed;
+    /// <summary>The single smart input suggestion for this turn (memory only, never persisted).</summary>
+    public string? Suggestion => suggestion;
+    public string? SuggestionJobId => suggestionJobId;
+    public bool SuggestionClosed => suggestionClosed;
+    public void SetSuggestion(string? text, string jobId)
+    {
+        suggestion = text;
+        suggestionJobId = jobId;
+        suggestionClosed = false;
+    }
+    public void AcceptSuggestion()
+    {
+        suggestion = null;
+        suggestionClosed = true;
+    }
+    public void DismissSuggestion()
+    {
+        suggestion = null;
+        suggestionClosed = true;
+    }
+    public void ClearSuggestion()
+    {
+        suggestion = null;
+        suggestionJobId = null;
+        suggestionClosed = false;
+    }
     public void ClearDrafts() => info = info with { Drafts = null };
     public bool Active => info.State is "sending" or "queued" or "running";
     public string Label => info.State switch
@@ -91,6 +120,7 @@ internal sealed class Entry(Mode mode, string prompt, string? owner) : INotifyPr
     {
         DraftDeferred = DraftError = false;
         DraftResult = null;
+        ClearSuggestion();
         info = new("", "sending", "", "");
         PropertyChanged?.Invoke(this, new(nameof(Label)));
     }
@@ -142,6 +172,10 @@ public partial class MainWindow : Window
     private Entry? Selected => History.SelectedItem is Entry entry && entry.Owner == activeAccount ? entry : null;
     private StudyReminders? reminders;
     private readonly DispatcherTimer reminderTimer = new() { Interval = TimeSpan.FromSeconds(20) };
+    private SuggestionSettings suggestionSettings = new(true);
+    private string displayedSuggestion = "";
+    private bool suggestionHiding;
+    private int suggestionAnimation;
 
     private bool LessonDiscussion => teacher && mode.Code == "tutor";
     /// <summary>教师备课讨论与学生学习教练都是多轮对话模式。</summary>
@@ -157,6 +191,15 @@ public partial class MainWindow : Window
         this.service = service;
         this.status = status;
         InitializeComponent();
+        suggestionSettings = SuggestionSettings.Load();
+        Prompt.AddHandler(TextCompositionManager.PreviewTextInputStartEvent,
+            new TextCompositionEventHandler(SuggestionCompositionStarted), true);
+        Prompt.SizeChanged += (_, _) =>
+        {
+            if (SuggestionLayer.Visibility == Visibility.Visible) ApplySuggestionMetrics();
+        };
+        PermissionMenu.IsVisibleChanged += (_, _) => UpdateSuggestionView(immediate: true);
+        PermissionCard.IsVisibleChanged += (_, _) => UpdateSuggestionView(immediate: true);
         PermissionMenu.Changed += SetPermissions;
         PermissionMenu.Dismissed += ClosePermissions;
         Deactivated += (_, _) => ClosePermissions();
@@ -417,6 +460,7 @@ public partial class MainWindow : Window
 
     private void ResetAccountView()
     {
+        ClearAllSuggestions();
         ResetPermissions();
         History.SelectedItem = null;
         menuEntry = null;
@@ -685,7 +729,11 @@ public partial class MainWindow : Window
             return;
         }
         var dialog = new SettingsWindow(service, status, lifetime.Token) { Owner = this };
+        dialog.SuggestionChanged += ApplySuggestionSetting;
         if (dialog.ShowDialog() == true && dialog.Changed) { status = dialog.Current; await ShowStatusAsync(); }
+        dialog.SuggestionChanged -= ApplySuggestionSetting;
+        suggestionSettings = SuggestionSettings.Load();
+        UpdateSuggestionView(immediate: true);
     }
 
     private const double SidebarExpandedWidth = 258;
@@ -828,6 +876,7 @@ public partial class MainWindow : Window
     {
         ClosePermissions();
         newChatAccess = CoachAccess.Ask;
+        ClearAllSuggestions();
         ShowTasks();
         History.SelectedItem = null;
         ModelSelector.SetDelegation(false);
@@ -996,7 +1045,7 @@ public partial class MainWindow : Window
             pendingSend = null;
             RenderPermission();
         }
-        Hint.Visibility = Prompt.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        UpdateSuggestionView(immediate: Prompt.Text.Length > 0);
         LengthLabel.Text = Conversational
             ? $"{Prompt.Text.Length} / 8000     Ctrl + Enter 发送"
             : $"{Prompt.Text.Length} / 8000        按下 Ctrl + Enter 进行提交";
@@ -1007,6 +1056,25 @@ public partial class MainWindow : Window
 
     private void Shortcut(object sender, KeyEventArgs e)
     {
+        // IME composition starts before any text reaches Prompt.Text; dismiss without consuming the key.
+        if (e.Key == Key.ImeProcessed && CurrentSuggestionEntry() is not null)
+        {
+            DismissSuggestion();
+            return;
+        }
+        // Only consume Tab while a suggestion is actually available; otherwise keep normal focus navigation.
+        if (e.Key == Key.Tab && Keyboard.Modifiers == ModifierKeys.None && CurrentSuggestionEntry() is not null)
+        {
+            e.Handled = true;
+            AcceptSuggestion();
+            return;
+        }
+        if (e.Key == Key.Escape && CurrentSuggestionEntry() is not null)
+        {
+            e.Handled = true;
+            DismissSuggestion();
+            return;
+        }
         if (e.Key != Key.Enter || Keyboard.Modifiers != ModifierKeys.Control) return;
         e.Handled = true;
         if (Run.IsEnabled) Submit(sender, e);
@@ -1059,6 +1127,7 @@ public partial class MainWindow : Window
         {
             entry.AutoWriteThisTurn = coach && entry.Access.HasFlag(CoachAccess.Write);
             if (followUp) entry.BeginTurn();
+            UpdateSuggestionView(animate: false, immediate: true);
             var userMessage = followUp || entry.Messages.Count == 0
                 ? new ChatMessage("user", promptText)
                 : entry.Messages[0];
@@ -1175,6 +1244,10 @@ public partial class MainWindow : Window
         }
         // A late submit/cancel can finish an old conversation, but must never act on the new account.
         if (!Owns(entry)) return;
+        // Single-task modes (lesson/quiz/review) get a standalone suggestion too; it only shows
+        // once the composer is empty, so an in-progress draft is never overwritten.
+        if (wasActive && entry.Info is { State: "completed" } completed)
+            ApplyJobSuggestion(entry, completed);
         if (wasActive && entry.Info is { State: "completed", Drafts.Length: > 0 } && entry.AutoWriteThisTurn &&
             ActiveStudent && entry.Mode.Code == "coach")
             SaveDecision(entry, true, automatic: true);
@@ -1231,6 +1304,7 @@ public partial class MainWindow : Window
     {
         var item = Selected;
         RenderPermission();
+        UpdateSuggestionView();
         RefreshWorkflow();
         NoHistory.Visibility = History.HasItems ? Visibility.Collapsed : Visibility.Visible;
         var count = entries.Count(x => x.Active && x.Owner == activeAccount && CanShow(x.Mode));
@@ -1467,6 +1541,168 @@ public partial class MainWindow : Window
             History.SelectedIndex = Math.Min(index, History.Items.Count - 1);
         UpdateComposer();
         Render();
+    }
+
+    // =====================================================================
+    // Smart input suggestions (ghost text): per-conversation, memory only.
+    // =====================================================================
+
+    private Entry? CurrentSuggestionEntry()
+    {
+        if (!suggestionSettings.Enabled || lifetime.IsCancellationRequested) return null;
+        if (!AccountCurrent || !TaskArea.IsVisible || !Prompt.IsEnabled) return null;
+        if (Prompt.Text.Length > 0) return null;
+        if (Selected is not { Dropped: false } entry ||
+            entry.Mode != mode || entry.Owner != activeAccount) return null;
+        if (entry.Active || entry.Pending != null || entry.Info.State != "completed") return null;
+        if (entry.SuggestionClosed || entry.Suggestion is not { Length: > 0 }) return null;
+        if (entry.SuggestionJobId is not { Length: > 0 } jobId || jobId != entry.Info.Id) return null;
+        if (PermissionCard.IsVisible || PermissionMenu.IsVisible || pendingSend != null ||
+            entry.DecidingDraft || entry.Info.Drafts is { Length: > 0 }) return null;
+        return entry;
+    }
+
+    private void UpdateSuggestionView(bool animate = true, bool immediate = false)
+    {
+        if (CurrentSuggestionEntry()?.Suggestion is { Length: > 0 } text)
+        {
+            var display = SuggestionText.Fit(text);
+            if (SuggestionLayer.Visibility != Visibility.Visible || suggestionHiding || displayedSuggestion != display)
+            {
+                suggestionAnimation++;
+                suggestionHiding = false;
+                displayedSuggestion = display;
+                SuggestionGhostText.Text = display;
+                AutomationProperties.SetName(SuggestionGhost, text);
+                AutomationProperties.SetName(SuggestionKeycap, SuggestionText.KeycapLabel);
+                SuggestionLayer.BeginAnimation(OpacityProperty, null);
+                SuggestionLayer.Opacity = 1;
+                SuggestionLayer.Visibility = Visibility.Visible;
+                ApplySuggestionMetrics();
+                if (animate && SystemParameters.ClientAreaAnimation)
+                {
+                    var fade = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(150))
+                    {
+                        EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+                        FillBehavior = FillBehavior.Stop
+                    };
+                    SuggestionLayer.BeginAnimation(OpacityProperty, fade);
+                    SuggestionLayer.Opacity = 1;
+                }
+            }
+            UpdateHintVisibility();
+            return;
+        }
+        HideSuggestionLayer(immediate || !animate);
+    }
+
+    private void HideSuggestionLayer(bool immediate)
+    {
+        if (SuggestionLayer.Visibility != Visibility.Visible)
+        {
+            suggestionHiding = false;
+            displayedSuggestion = "";
+            SuggestionLayer.Opacity = 0;
+            UpdateHintVisibility();
+            return;
+        }
+        if (suggestionHiding && !immediate) return;
+        var version = ++suggestionAnimation;
+        SuggestionLayer.BeginAnimation(OpacityProperty, null);
+        if (immediate || !SystemParameters.ClientAreaAnimation)
+        {
+            suggestionHiding = false;
+            SuggestionLayer.Opacity = 0;
+            SuggestionLayer.Visibility = Visibility.Collapsed;
+            displayedSuggestion = "";
+            UpdateHintVisibility();
+            return;
+        }
+        suggestionHiding = true;
+        var fade = new DoubleAnimation(1, 0, TimeSpan.FromMilliseconds(120))
+        {
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseIn },
+            FillBehavior = FillBehavior.Stop
+        };
+        fade.Completed += (_, _) =>
+        {
+            if (version != suggestionAnimation) return;
+            suggestionHiding = false;
+            SuggestionLayer.BeginAnimation(OpacityProperty, null);
+            SuggestionLayer.Opacity = 0;
+            if (SuggestionLayer.Visibility == Visibility.Visible && CurrentSuggestionEntry() is null)
+            {
+                SuggestionLayer.Visibility = Visibility.Collapsed;
+                displayedSuggestion = "";
+                UpdateHintVisibility();
+            }
+        };
+        SuggestionLayer.BeginAnimation(OpacityProperty, fade);
+    }
+
+    private void UpdateHintVisibility() =>
+        Hint.Visibility = Prompt.Text.Length == 0 && SuggestionLayer.Visibility != Visibility.Visible
+            ? Visibility.Visible : Visibility.Collapsed;
+
+    private void ApplySuggestionMetrics()
+    {
+        var available = Prompt.ActualWidth - Prompt.Padding.Left - Prompt.Padding.Right;
+        if (available <= 0) return;
+        SuggestionKeycap.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        var keycap = SuggestionKeycap.DesiredSize.Width + 12;
+        SuggestionGhostText.MaxWidth = Math.Max(0, available - keycap);
+    }
+
+    private void AcceptSuggestion()
+    {
+        if (CurrentSuggestionEntry() is not { Suggestion: { Length: > 0 } text } entry) return;
+        if (Prompt.Text.Length > 0) return; // Never overwrite input the user already typed.
+        entry.AcceptSuggestion();
+        Prompt.Text = text;
+        Prompt.CaretIndex = Prompt.Text.Length;
+        Prompt.Focus();
+        UpdateSuggestionView(animate: false, immediate: true);
+    }
+
+    private void AcceptSuggestionClick(object sender, RoutedEventArgs e) => AcceptSuggestion();
+
+    private void DismissSuggestion()
+    {
+        if (CurrentSuggestionEntry() is not { } entry) return;
+        entry.DismissSuggestion();
+        UpdateSuggestionView(animate: false, immediate: true);
+    }
+
+    private void SuggestionCompositionStarted(object sender, TextCompositionEventArgs e)
+    {
+        // IME composition begins before any text reaches Prompt.Text: hide at once and keep the
+        // suggestion closed for this turn so composition preview is never covered.
+        if (CurrentSuggestionEntry() is not { } entry) return;
+        entry.DismissSuggestion();
+        UpdateSuggestionView(animate: false, immediate: true);
+    }
+
+    private void ApplySuggestionSetting(bool enabled)
+    {
+        suggestionSettings = new SuggestionSettings(enabled);
+        if (!enabled) ClearAllSuggestions();
+        else UpdateSuggestionView(immediate: true);
+    }
+
+    private void ClearAllSuggestions()
+    {
+        foreach (var entry in entries) entry.ClearSuggestion();
+        UpdateSuggestionView(animate: false, immediate: true);
+    }
+
+    private void ApplyJobSuggestion(Entry entry, JobInfo info)
+    {
+        // Both the entry's current job id and the completing snapshot id must agree, so a late
+        // completion from an older turn can never attach its suggestion to a newer conversation.
+        if (info.Id.Length == 0 || entry.Info.Id != info.Id) return;
+        if (entry.SuggestionJobId == info.Id) return;
+        if (info.State != "completed" || entry.Dropped) return;
+        entry.SetSuggestion(SuggestionText.Normalize(info.Suggestion), info.Id);
     }
 
     // =====================================================================

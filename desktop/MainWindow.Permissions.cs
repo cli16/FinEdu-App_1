@@ -170,7 +170,16 @@ public partial class MainWindow
             e.Handled = true;
             return;
         }
-        if (!PermissionCard.IsVisible) return;
+        if (!PermissionCard.IsVisible)
+        {
+            // Esc closes a visible suggestion for this turn; otherwise leave the key alone.
+            if (CurrentSuggestionEntry() is not null)
+            {
+                DismissSuggestion();
+                e.Handled = true;
+            }
+            return;
+        }
         e.Handled = true;
         if (pendingSend != null) DeclinePermission(this, e);
         else DeferReview(this, e);

@@ -15,6 +15,7 @@ from backend.accounts import AccountStore
 from backend.agent import (REASONING_CLIPPED, REASONING_LIMIT, AgentError, Generation, Scheduler,
                            list_models)
 from backend.api import SECRET_ENV, create_app
+from backend.suggestion import SUGGESTION_POLICY
 from backend.vault import Vault, dpapi
 
 KEY = b'fake-unit-test-key'
@@ -25,9 +26,9 @@ SYSTEM_SUFFIX = '优先用清晰的中文 Markdown（小标题、列表、表格
 MULTI_TURN_NOTE = '这是多轮对话：请结合上文回答当前问题，不要重复已经讲过的内容。'
 TUTOR_SYSTEM = ('你是教师的备课讨论伙伴。围绕教师当前的问题，结合学段、学情和教学目标，'
                 '给出可操作的课堂建议，说明不同教法的取舍。必要时追问关键信息，未要求时不必展开成整份教案。'
-                + SYSTEM_SUFFIX + MULTI_TURN_NOTE)
+                + SYSTEM_SUFFIX + MULTI_TURN_NOTE + '\n\n' + SUGGESTION_POLICY)
 QUIZ_SYSTEM = ('你是命题老师。按指定学段和难度出题，先给全部题目，随后单独列出参考答案、解析和对应知识点。'
-               + SYSTEM_SUFFIX)
+               + SYSTEM_SUFFIX + '\n\n' + SUGGESTION_POLICY)
 GENERIC_422 = '请检查任务类型、输入长度、对话历史及所选模型参数。'
 
 

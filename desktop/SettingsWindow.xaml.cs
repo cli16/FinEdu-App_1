@@ -8,14 +8,15 @@ namespace FinEduApp;
 
 public partial class SettingsWindow : Window
 {
-    internal sealed record NavPage(string Title, string Icon, bool HasContent)
+    internal sealed record NavPage(string Title, string Icon, string Key)
     {
         public override string ToString() => Title;
     }
 
     private static readonly NavPage[] Pages = [
-        new("密钥设置", "\uE72E", true),
-        new("关于 FinEdu", "\uE946", false)
+        new("密钥设置", "\uE72E", "keys"),
+        new("智能输入建议", "\uE945", "suggestion"),
+        new("关于 FinEdu", "\uE946", "about")
     ];
 
     private readonly Status initial;
@@ -23,9 +24,12 @@ public partial class SettingsWindow : Window
     private readonly CancellationToken lifetime;
     private KeySettings? keyPage;
     private FrameworkElement? aboutPage;
+    private FrameworkElement? suggestionPage;
+    private CheckBox? suggestionToggle;
     private bool initialized;
     internal Status Current { get; private set; }
     internal bool Changed => Current != initial;
+    internal event Action<bool>? SuggestionChanged;
 
     internal SettingsWindow(Backend service, Status status, CancellationToken lifetime)
     {
@@ -48,9 +52,76 @@ public partial class SettingsWindow : Window
     private void Select(NavPage page)
     {
         PageTitle.Text = page.Title;
-        if (!page.HasContent) { Page.Content = aboutPage ??= CreateAboutPage(); return; }
-        keyPage ??= CreateKeyPage();
-        Page.Content = keyPage;
+        Page.Content = page.Key switch
+        {
+            "keys" => keyPage ??= CreateKeyPage(),
+            "suggestion" => suggestionPage ??= CreateSuggestionPage(),
+            _ => aboutPage ??= CreateAboutPage()
+        };
+    }
+
+    private FrameworkElement CreateSuggestionPage()
+    {
+        var ink = (Brush)FindResource("Ink");
+        var muted = (Brush)FindResource("Muted");
+        var line = (Brush)FindResource("Line");
+        var panel = new StackPanel { MaxWidth = 480, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
+        var title = new TextBlock { Text = "智能输入建议", FontSize = 19, FontWeight = FontWeights.Bold, Foreground = ink };
+        AutomationProperties.SetAutomationId(title, "SuggestionPageTitle");
+        panel.Children.Add(title);
+        panel.Children.Add(new TextBlock
+        {
+            Text = "根据当前对话内容，推荐下一步可能想输入的消息。按 Tab 即可填入。",
+            Margin = new Thickness(0, 8, 0, 14), Foreground = muted, FontSize = 13, TextWrapping = TextWrapping.Wrap
+        });
+
+        var toggle = new CheckBox
+        {
+            IsChecked = SuggestionSettings.Load().Enabled,
+            Style = (Style)FindResource("Switch"),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        AutomationProperties.SetAutomationId(toggle, "SuggestionToggle");
+        AutomationProperties.SetName(toggle, "启用智能输入建议");
+        AutomationProperties.SetHelpText(toggle, "开启后，在输入框为空且当前对话有可用建议时显示；关闭后完全停用。");
+        toggle.Checked += SuggestionToggled;
+        toggle.Unchecked += SuggestionToggled;
+        suggestionToggle = toggle;
+
+        var row = new Grid();
+        row.ColumnDefinitions.Add(new ColumnDefinition());
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        var label = new StackPanel();
+        label.Children.Add(new TextBlock { Text = "启用智能输入建议", FontWeight = FontWeights.SemiBold, FontSize = 13, Foreground = ink });
+        label.Children.Add(new TextBlock
+        {
+            Text = "关闭后不显示建议，也不响应 Tab 或点击填入。仅保存在本机。",
+            Margin = new Thickness(0, 5, 16, 0), FontSize = 12, Foreground = muted, TextWrapping = TextWrapping.Wrap
+        });
+        row.Children.Add(label);
+        row.Children.Add(toggle);
+        Grid.SetColumn(toggle, 1);
+
+        panel.Children.Add(new Border
+        {
+            Background = new SolidColorBrush(Color.FromRgb(0xF3, 0xF6, 0xF6)),
+            BorderBrush = line, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(14, 12, 14, 12), Child = row
+        });
+        return panel;
+    }
+
+    private void SuggestionToggled(object sender, RoutedEventArgs e)
+    {
+        if (suggestionToggle == null) return;
+        var enabled = suggestionToggle.IsChecked == true;
+        try { new SuggestionSettings(enabled).Save(); }
+        catch (Exception)
+        {
+            MessageBox.Show(this, "无法保存智能输入建议设置，请检查本机数据目录。", "设置",
+                MessageBoxButton.OK, MessageBoxImage.Warning);
+        }
+        SuggestionChanged?.Invoke(enabled);
     }
 
     private KeySettings CreateKeyPage()

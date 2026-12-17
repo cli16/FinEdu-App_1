@@ -236,5 +236,66 @@ if (args.Length == 1)
     Check(slides.PresentationPart!.SlideParts.Any(s => s.Slide.InnerText.Contains("下周建议")), "fixture slides");
     Check(workbook.WorkbookPart!.WorksheetParts.Any(s => s.Worksheet.InnerText.Contains("分配律专项练习")), "fixture workbook");
 }
+// ---------------------------------------------------------------- Smart input suggestions
+Check(SuggestionText.Normalize(null) == null, "suggestion null");
+Check(SuggestionText.Normalize("") == null, "suggestion empty");
+Check(SuggestionText.Normalize("   ") == null, "suggestion blank");
+Check(SuggestionText.Normalize("  继续解释一下这道题  ") == "继续解释一下这道题", "suggestion trim valid");
+Check(SuggestionText.Normalize("请再给我出一道类似题") == "请再给我出一道类似题", "suggestion valid");
+Check(SuggestionText.Normalize(new string('问', SuggestionText.MaxLength)) == new string('问', SuggestionText.MaxLength), "suggestion max length");
+Check(SuggestionText.Normalize(" " + new string('问', SuggestionText.MaxLength) + " ") == new string('问', SuggestionText.MaxLength), "suggestion trim then length");
+Check(SuggestionText.Normalize(new string('问', SuggestionText.MaxLength + 1)) == null, "suggestion overlong");
+Check(SuggestionText.Normalize("第一行\n第二行") == null, "suggestion newline");
+Check(SuggestionText.Normalize("第一行\r第二行") == null, "suggestion carriage return");
+Check(SuggestionText.Normalize("第一行\u2028第二行") == null, "suggestion line separator");
+Check(SuggestionText.Normalize("a\u0000b") == null, "suggestion NUL control");
+Check(SuggestionText.Normalize("a\tb") == null, "suggestion tab control");
+Check(SuggestionText.Normalize("a\u000bb") == null, "suggestion vertical tab control");
+Check(SuggestionText.Normalize("**加粗**") == null, "suggestion markdown bold");
+Check(SuggestionText.Normalize("`code`") == null, "suggestion markdown code");
+Check(SuggestionText.Normalize("# 标题") == null, "suggestion markdown heading");
+Check(SuggestionText.Normalize("> 引用") == null, "suggestion markdown quote");
+Check(SuggestionText.Normalize("a_b") == null, "suggestion markdown underscore");
+Check(SuggestionText.Normalize("a|b") == null, "suggestion markdown pipe");
+Check(SuggestionText.Normalize("a[1]") == null, "suggestion markdown bracket");
+Check(SuggestionText.Normalize("a{b}") == null && SuggestionText.Normalize("x<y") == null, "suggestion markdown braces and angle");
+Check(SuggestionText.Normalize("高\uD800低") == null && SuggestionText.Normalize("\uDC00") == null, "suggestion lone surrogate");
+var smile = char.ConvertFromUtf32(0x1F600);
+Check(SuggestionText.Normalize("继续" + smile) == "继续" + smile, "suggestion emoji pair");
+
+Check(SuggestionText.Fit("短建议") == "短建议", "fit short");
+Check(SuggestionText.Fit(null) == "" && SuggestionText.Fit("") == "", "fit empty");
+var exactFit = new string('学', SuggestionText.MaxDisplayUnits);
+Check(SuggestionText.Fit(exactFit) == exactFit, "fit exact limit");
+var longFit = SuggestionText.Fit(new string('学', SuggestionText.MaxDisplayUnits + 12));
+Check(longFit == new string('学', SuggestionText.MaxDisplayUnits - 1) + "…", "fit truncates with ellipsis");
+Check(SuggestionText.Fit("abcdef", 4) == "abc…" && SuggestionText.Fit("abcd", 4) == "abcd", "fit custom max");
+Check(SuggestionText.Fit("abc", 1) == "…" && SuggestionText.Fit("abc", 0) == "", "fit tiny limits");
+var emojiFit = SuggestionText.Fit(string.Concat(Enumerable.Repeat(smile, SuggestionText.MaxDisplayUnits + 3)));
+Check(emojiFit == string.Concat(Enumerable.Repeat(smile, SuggestionText.MaxDisplayUnits - 1)) + "…", "fit keeps surrogate pairs");
+
+var actualSuggestionLocal = Environment.GetEnvironmentVariable("LOCALAPPDATA");
+var isolatedSuggestion = Directory.CreateTempSubdirectory("FinEdu-suggestion-");
+try
+{
+    Environment.SetEnvironmentVariable("LOCALAPPDATA", isolatedSuggestion.FullName);
+    Check(SuggestionSettings.Load().Enabled, "suggestion default enabled");
+    new SuggestionSettings(false).Save();
+    Check(!SuggestionSettings.Load().Enabled, "suggestion disabled persisted");
+    new SuggestionSettings(true).Save();
+    Check(SuggestionSettings.Load().Enabled, "suggestion enabled persisted");
+    var suggestionFile = Path.Combine(isolatedSuggestion.FullName, "FinEduApp", SuggestionSettings.FileName);
+    File.WriteAllText(suggestionFile, "{bad json");
+    Check(SuggestionSettings.Load().Enabled, "suggestion corrupt file defaults enabled");
+}
+finally
+{
+    Environment.SetEnvironmentVariable("LOCALAPPDATA", actualSuggestionLocal);
+    var appDir = Path.Combine(isolatedSuggestion.FullName, "FinEduApp");
+    if (File.Exists(Path.Combine(appDir, SuggestionSettings.FileName))) File.Delete(Path.Combine(appDir, SuggestionSettings.FileName));
+    if (Directory.Exists(appDir)) Directory.Delete(appDir);
+    isolatedSuggestion.Delete();
+}
+
 Console.WriteLine("Study reminder and Open XML checks passed.");
 await SharingChecks.Run();

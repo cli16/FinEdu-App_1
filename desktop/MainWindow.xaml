@@ -73,6 +73,60 @@
                 </Setter.Value>
             </Setter>
         </Style>
+        <Style x:Key="SuggestionGhostButton" TargetType="Button">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="IsTabStop" Value="False"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="GhostSurface" Background="Transparent" CornerRadius="4" Padding="0">
+                            <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Left"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="GhostSurface" Property="Background" Value="#F1F7F6"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="SuggestionKeycapButton" TargetType="Button">
+            <Setter Property="Background" Value="#EEF4F3"/>
+            <Setter Property="BorderBrush" Value="#CFDDDB"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Foreground" Value="#4F6B71"/>
+            <Setter Property="Padding" Value="6,1,6,2"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="IsTabStop" Value="False"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Cap" CornerRadius="5" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
+                                Padding="{TemplateBinding Padding}">
+                            <TextBlock x:Name="CapText" Text="{TemplateBinding Content}" FontSize="11" FontWeight="SemiBold"
+                                       Foreground="{TemplateBinding Foreground}" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Cap" Property="Background" Value="#DCECEA"/>
+                                <Setter TargetName="Cap" Property="BorderBrush" Value="#9BC3BD"/>
+                                <Setter TargetName="CapText" Property="Foreground" Value="{StaticResource Teal}"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Cap" Property="Background" Value="#CFE4E1"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </Window.Resources>
     <Grid>
         <Grid.ColumnDefinitions><ColumnDefinition x:Name="SidebarColumn" Width="258"/><ColumnDefinition/></Grid.ColumnDefinitions>
@@ -382,6 +436,21 @@
                         </Grid.Style>
                         <TextBox x:Name="Prompt" MaxLength="8000" AcceptsReturn="True" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" BorderThickness="0" FontSize="15" Padding="0,2" TextChanged="PromptChanged" PreviewKeyDown="Shortcut"/>
                         <TextBlock x:Name="Hint" Foreground="{StaticResource Muted}" TextWrapping="Wrap" Margin="2,2,12,0" IsHitTestVisible="False"/>
+                        <Grid x:Name="SuggestionLayer" Visibility="Collapsed" ClipToBounds="True"
+                              VerticalAlignment="Top" HorizontalAlignment="Stretch">
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Left" VerticalAlignment="Top" Margin="0,2,0,0">
+                                <Button x:Name="SuggestionGhost" Click="AcceptSuggestionClick" Style="{StaticResource SuggestionGhostButton}"
+                                        ToolTip="点击或按 Tab 填入建议"
+                                        AutomationProperties.AutomationId="SuggestionGhost" AutomationProperties.Name="输入建议">
+                                    <TextBlock x:Name="SuggestionGhostText" FontSize="15" Foreground="#7F959B"
+                                               TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                                </Button>
+                                <Button x:Name="SuggestionKeycap" Click="AcceptSuggestionClick" Style="{StaticResource SuggestionKeycapButton}"
+                                        Content="Tab 填入" Margin="6,0,0,0" VerticalAlignment="Center"
+                                        ToolTip="按 Tab 或点击填入建议"
+                                        AutomationProperties.AutomationId="SuggestionKeycap" AutomationProperties.Name="Tab 填入"/>
+                            </StackPanel>
+                        </Grid>
                     </Grid>
                     <DockPanel Grid.Row="2">
                         <Button x:Name="ChatActions" Style="{StaticResource ChatAction}" Click="OpenChatActions"

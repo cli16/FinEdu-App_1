@@ -11,6 +11,7 @@ import httpx
 from .memory import (MEMORY_POLICY, MemoryFailure, build_memory_prompt, record_model_memories,
                      record_weaknesses, strip_memory_markers)
 from .study import build_coach_prompt, stage_study_ops, strip_study_markers
+from .suggestion import SUGGESTION_POLICY, strip_suggestion
 from .workspace import BATCH, GRADE_NOTE, REPORT_ROLE, STORAGE_ERRORS, Workspace, split_grade
 
 ROLES = {
@@ -159,6 +160,8 @@ async def generate(client: httpx.AsyncClient, key: bytes, mode: str, prompt: str
         system += DELEGATION_POLICY
         if mode == 'lesson':
             system += '按教师的备课要求判断分工，例如并行设计课堂活动与随堂评价，再按需安排一致性检查。'
+    if mode not in ('specialist', 'progress'):
+        system += '\n\n' + SUGGESTION_POLICY
     messages = [{'role': 'system', 'content': system}]
     messages.extend({'role': item['role'], 'content': item['content']} for item in history)
     messages.append({'role': 'user', 'content': prompt})
@@ -188,6 +191,26 @@ async def generate(client: httpx.AsyncClient, key: bytes, mode: str, prompt: str
     if choice.get('finish_reason') == 'length':
         answer += '\n\n（已达到模型输出上限，请缩小问题范围。）'
     return answer.replace(key.decode('ascii'), '[已隐藏]'), reasoning
+
+
+def _strip_suggestion_safely(answer):
+    """Strip suggestion markers without ever breaking the job that produced the answer."""
+    try:
+        return strip_suggestion(answer)
+    except Exception:
+        pass
+    # Defensive fallback: remove whole marker lines so they never leak into answers or archives.
+    try:
+        if isinstance(answer, str) and 'FINEDU_SUGGESTION' in answer:
+            lines = answer.splitlines(keepends=True)
+            kept = [line for line in lines
+                    if not re.match(r'^[ \t]*FINEDU_SUGGESTION\s*:', line)]
+            if len(kept) != len(lines):
+                text = ''.join(kept)
+                return re.sub(r'\n{3,}', '\n\n', text).strip(), None
+    except Exception:
+        pass
+    return answer, None
 
 
 def thinking_chain(message: Mapping, secret: str) -> str:
@@ -222,10 +245,12 @@ class Job:
     saving: bool = False
     steps: list[WorkflowStep] = field(default_factory=list)
     drafts: list[dict] = field(default_factory=list, repr=False)
+    suggestion: str | None = None
 
     def view(self):
         view = dict(id=self.id, state=self.state, answer=self.answer,
-                    reasoning=self.reasoning, error=self.error)
+                    reasoning=self.reasoning, error=self.error,
+                    suggestion=self.suggestion if self.state == 'completed' else None)
         if self.state == 'completed' and self.drafts:
             view['drafts'] = [dict(kind=d['op'], week=d['week'], text=d['markdown']) for d in self.drafts]
         if self.steps:
@@ -301,9 +326,11 @@ async def run_specialists(steps: list[WorkflowStep], client: httpx.AsyncClient, 
             try:
                 text, _ = await generate(client, key, 'specialist', assigned, options, history,
                                          references=json.dumps(notes, ensure_ascii=False) if notes else '')
+                # Suggestions from children are never adopted; discard the marker line too.
+                text, _ = _strip_suggestion_safely(text)
                 # Discard protocol lines (including malformed ones) before display or reuse.
                 text = '\n'.join(line for line in text.splitlines()
-                                 if not re.search(r'FINEDU_(?:STUDY|MEMORY|GRADE|DELEGATE)\s*:', line, re.I)).strip()
+                                 if not re.search(r'FINEDU_(?:STUDY|MEMORY|GRADE|DELEGATE|SUGGESTION)\s*:', line, re.I)).strip()
                 if not text:
                     raise AgentError('子代理未返回有效建议，请调整问题后重试。')
                 step.result = text if len(text) <= 1200 else text[:1200] + '…（已截断）'
@@ -398,6 +425,10 @@ class Scheduler:
                         raise AgentError('本轮不能继续委派，请重新提问。')
                     if job.steps and DELEGATION_MARKER in reasoning:
                         reasoning = ''
+                # Hidden suggestion lines are removed first (before memory/study/grade parsing);
+                # a parsing failure never changes the answer, grading, memory or job state.
+                answer, suggestion = _strip_suggestion_safely(answer)
+                job.suggestion = suggestion
                 # Hidden memory lines are removed from every answer; only tutor/quiz record them.
                 answer, model_memories = strip_memory_markers(answer)
                 # Hidden study archive ops are removed from every answer; only coach applies them.
@@ -453,6 +484,8 @@ class Scheduler:
                             batch = await asyncio.to_thread(workspace.batch_prompt, end)
                             async with asyncio.timeout(self.timeout), self.requests:
                                 report, _ = await generate(self.client, key, 'progress', batch, options)
+                            # Progress reports never carry suggestions; discard the marker line.
+                            report, _ = _strip_suggestion_safely(report)
                             report, _ = strip_memory_markers(report)
                             report, _ = strip_study_markers(report)
                             await asyncio.to_thread(workspace.publish, end, report)
@@ -463,13 +496,13 @@ class Scheduler:
                     if report_due:
                         workspace.generating.discard(end)
         except asyncio.CancelledError:
-            job.state = 'cancelled'
+            job.state, job.suggestion = 'cancelled', None
         except AgentError as exc:
-            job.state, job.error = 'failed', str(exc)
+            job.state, job.error, job.suggestion = 'failed', str(exc), None
         except (TimeoutError, httpx.TimeoutException):
-            job.state, job.error = 'failed', '生成超时，请稍后重试。'
+            job.state, job.error, job.suggestion = 'failed', '生成超时，请稍后重试。', None
         except Exception:
-            job.state, job.error = 'failed', '连接服务失败或响应异常，请检查网络并重试。'
+            job.state, job.error, job.suggestion = 'failed', '连接服务失败或响应异常，请检查网络并重试。', None
         finally:
             job.finish_steps()
             job.finished, job.task = monotonic(), None
@@ -482,10 +515,11 @@ class Scheduler:
             if job.state == 'completed' and not shutdown:
                 return
             task.cancel()
+            job.suggestion = None
             await asyncio.gather(task, return_exceptions=True)
             # Cancellation before the coroutine's first instruction skips finally.
             if job.finished is None:
-                job.state, job.finished, job.task = 'cancelled', monotonic(), None
+                job.state, job.finished, job.task, job.suggestion = 'cancelled', monotonic(), None, None
                 job.finish_steps()
 
     async def cancel_all(self):
