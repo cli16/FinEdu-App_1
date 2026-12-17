@@ -35,8 +35,9 @@ internal record WorkflowStep(string Role, string State, string Result, string Ta
         "failed" => "失败", "skipped" => "已跳过", _ => "等待中"
     };
 }
+internal record ArchiveDraft(string Kind, string Week, string Text);
 internal record JobInfo(string Id, string State, string Answer, string Error, string? Reasoning = null,
-    WorkflowStep[]? Steps = null);
+    WorkflowStep[]? Steps = null, ArchiveDraft[]? Drafts = null);
 internal record StudyRound(int Number, double Score, DateTimeOffset Time, string[] Topics, string[] Mistakes, string Feedback);
 internal record StudySnapshot(int Total, StudyRound[] Rounds, int ReportEnd, string Report, bool Generating);
 internal record MemoryEntry(string Id, string Kind, string KindLabel, string Content, string Subject,
@@ -61,7 +62,7 @@ internal sealed record ChatTurn(
 internal class ServiceError(string message) : Exception(message) { }
 internal sealed class AuthRequired(string message) : ServiceError(message) { }
 
-internal sealed class Backend : IDisposable
+internal sealed partial class Backend : IDisposable
 {
     private readonly HttpClient http = new(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false })
     { Timeout = TimeSpan.FromSeconds(12) };
@@ -131,7 +132,7 @@ internal sealed class Backend : IDisposable
     }
 
     public Task<JobInfo> Submit(string mode, string prompt, string model, string effort, CancellationToken ct,
-        IReadOnlyList<ChatTurn>? history = null, bool workflow = false)
+        IReadOnlyList<ChatTurn>? history = null, bool workflow = false, bool confirmSend = false)
     {
         // `history` is the already-completed turns of a tutor conversation, oldest first; it is
         // omitted entirely for one-shot tasks so their request body stays unchanged.
@@ -141,12 +142,15 @@ internal sealed class Backend : IDisposable
         };
         if (history is { Count: > 0 }) payload["history"] = history;
         if (workflow) payload["workflow"] = true;
+        if (confirmSend) payload["confirmSend"] = true;
         return Send<JobInfo>(HttpMethod.Post, "jobs", new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(payload))
         { Headers = { ContentType = new("application/json") } }, ct);
     }
     public async Task<ModelInfo[]> Models(CancellationToken ct) =>
         (await Send<ModelList>(HttpMethod.Get, "models", null, ct)).Models;
     public Task<JobInfo> Poll(string id, CancellationToken ct) => Send<JobInfo>(HttpMethod.Get, $"jobs/{id}", null, ct);
+    public Task<JobInfo> DecideArchive(string id, bool approve, CancellationToken ct) =>
+        Send<JobInfo>(HttpMethod.Post, $"jobs/{id}/archive/{(approve ? "approve" : "reject")}", new ByteArrayContent([]), ct);
     public Task<StudySnapshot> Workspace(int end, CancellationToken ct) =>
         Send<StudySnapshot>(HttpMethod.Get, $"workspace?end={end}", null, ct);
     public Task<MemoryList> Memories(CancellationToken ct) =>

@@ -15,7 +15,7 @@ from .accounts import (AccountStore, Auth, InvalidPassword, Locked, Unavailable,
                        derive_secret_entropy, parse_password)
 from .agent import MAX_GENERATION_REQUESTS, AgentError, Generation, Model, Scheduler, list_models
 from .memory import KIND_LABELS, KINDS, MemoryClient, MemoryFailure, MemoryMCPServer, StorageFailure
-from .study import StudyError, read_archive
+from .study import StudyError, apply_study_ops, read_archive
 from .vault import Vault, dpapi, valid_key
 from .workspace import STORAGE_ERRORS, Workspace
 
@@ -39,6 +39,7 @@ class Submission(BaseModel):
     effort: str = Field(min_length=1, max_length=128)
     history: list[HistoryMessage] = Field(default_factory=list, max_length=24)
     workflow: StrictBool = False
+    confirmSend: StrictBool = False
 
     @field_validator('prompt')
     @classmethod
@@ -318,6 +319,8 @@ def create_app(token: str, vault: Vault, transport=None,
                 raise HTTPException(401, '请先登录。')
             if data.mode == 'coach' and owner != 'student':
                 raise HTTPException(403, '仅学生账户可使用学习教练。')
+            if data.mode == 'coach' and not data.confirmSend:
+                raise HTTPException(409, '请先确认向模型发送本轮学习资料。')
             if data.mode == 'lesson' and data.workflow and owner != 'teacher':
                 raise HTTPException(403, '仅教师账户可使用备课自动委派。')
             if not key:
@@ -350,6 +353,23 @@ def create_app(token: str, vault: Vault, transport=None,
     @api.get('/jobs/{job_id}')
     async def query(request: Request, job_id: str):
         return owned_job(request, job_id).view()
+
+    @api.post('/jobs/{job_id}/archive/{decision}')
+    async def decide_archive(request: Request, job_id: str, decision: Literal['approve', 'reject']):
+        store = student_workspace(request)
+        job = owned_job(request, job_id)
+        if job.state != 'completed' or not job.drafts:
+            raise HTTPException(409, '没有待确认的档案变更。')
+        # Claim the exact batch before yielding: a second request cannot replay or replace the draft.
+        drafts, job.drafts = job.drafts, []
+        if decision == 'approve':
+            try:
+                applied = await asyncio.to_thread(apply_study_ops, store.root, drafts)
+            except (StudyError,) + STORAGE_ERRORS:
+                applied = []
+            if len(applied) != len(drafts):
+                raise HTTPException(503, '部分档案未能保存，请核对学习档案后重新生成。')
+        return job.view()
 
     @api.delete('/jobs/{job_id}')
     async def cancel(request: Request, job_id: str):

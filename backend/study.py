@@ -77,7 +77,7 @@ FINEDU_STUDY: {"op": "..."}
 4. mistake：{"op":"mistake","entry":{"id":"001","date":"YYYY-MM-DD","topic":"知识点","question":"题干","my_answer":"学生的真实作答","correct_answer":"正确答案","error_type":"概念理解|计算失误|审题偏差|记忆遗忘|迁移困难","stage":1,"next_review":"YYYY-MM-DD"}}（id 可省略以自动编号；同 id 覆盖；最多 500 行；stage 取 0–8）
 5. review：{"op":"review","id":"001","stage":2,"next_review":"YYYY-MM-DD"}（更新已有错题的复习阶段与下次复习日期；stage 取 0–8；id 必须已存在）
 6. report：{"op":"report","week":"YYYY-Www","markdown":"完整周报 markdown"}（1–20000 字；最多保留 12 份周报，超出时保留最新周次）
-规则：每条指令必须是一行合法 JSON；单轮最多应用 20 条指令；不要输出任何其它文件路径；不要写入真实姓名、联系方式、学校等个人信息或密钥/凭据；不需要更新档案时就完全不输出 FINEDU_STUDY 行；写入前在正文用自然语言简要回显变更摘要（例如"已把第 3 题错题加入错题本，下次复习 2026-12-18"），但不要显示指令本身。"""
+规则：每条指令必须是一行合法 JSON；单轮最多应用 20 条指令；不要输出任何其它文件路径；不要写入真实姓名、联系方式、学校等个人信息或密钥/凭据；不需要更新档案时就完全不输出 FINEDU_STUDY 行。画像、计划、周报是待审批草案，用户必须在应用内确认后才能写入，即使用户已在对话中同意也不得声称已保存。正文简述拟议变更，不显示指令本身。"""
 
 
 class StudyError(Exception):
@@ -433,6 +433,26 @@ def _archive_write_lock(root) -> threading.Lock:
     key = os.path.normcase(os.path.realpath(os.path.abspath(str(archive_root(root)))))
     with _ARCHIVE_LOCKS_GUARD:
         return _ARCHIVE_LOCKS.setdefault(key, threading.Lock())
+
+
+def stage_study_ops(root, ops):
+    """Keep only normalized, whitelisted critical drafts. No paths or executable ops come from UI."""
+    ordinary, pending = [], {}
+    for op in ops[:MAX_OPS]:
+        kind = op.get('op')
+        if kind not in ('profile', 'plan', 'report'):
+            ordinary.append(op)
+            continue
+        week = op.get('week') if kind == 'report' else ''
+        text = _check_markdown(op.get('markdown'), {'profile': MAX_PROFILE, 'plan': MAX_PLAN,
+                                                    'report': MAX_REPORT}[kind])
+        if not text or (kind == 'report' and (not isinstance(week, str) or not WEEK_RE.fullmatch(week))):
+            logger.warning('Skipped an invalid study draft.')
+            continue
+        pending[kind, week] = dict(op=kind, week=week, markdown=text)
+    if ordinary:
+        apply_study_ops(root, ordinary)
+    return list(pending.values())
 
 
 def apply_study_ops(root, ops) -> list[str]:

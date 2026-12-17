@@ -10,7 +10,7 @@ import httpx
 
 from .memory import (MEMORY_POLICY, MemoryFailure, build_memory_prompt, record_model_memories,
                      record_weaknesses, strip_memory_markers)
-from .study import apply_study_ops, build_coach_prompt, strip_study_markers
+from .study import build_coach_prompt, stage_study_ops, strip_study_markers
 from .workspace import BATCH, GRADE_NOTE, REPORT_ROLE, STORAGE_ERRORS, Workspace, split_grade
 
 ROLES = {
@@ -221,9 +221,13 @@ class Job:
     owner: str | None = None
     saving: bool = False
     steps: list[WorkflowStep] = field(default_factory=list)
+    drafts: list[dict] = field(default_factory=list, repr=False)
+
     def view(self):
         view = dict(id=self.id, state=self.state, answer=self.answer,
                     reasoning=self.reasoning, error=self.error)
+        if self.state == 'completed' and self.drafts:
+            view['drafts'] = [dict(kind=d['op'], week=d['week'], text=d['markdown']) for d in self.drafts]
         if self.steps:
             view['steps'] = [dict(role=s.role, state=s.state, result=s.result, task=s.task,
                                   dependsOn=list(s.depends_on)) for s in self.steps]
@@ -432,7 +436,7 @@ class Scheduler:
                     try:
                         # Study archive writes are best-effort and finish before the job turns completed,
                         # so a refresh/archive read triggered by completion sees the new files.
-                        await asyncio.to_thread(apply_study_ops, workspace.root, study_ops)
+                        job.drafts = await asyncio.to_thread(stage_study_ops, workspace.root, study_ops)
                     except Exception:
                         pass
                     finally:
