@@ -10,13 +10,18 @@ import hashlib
 import hmac
 import io
 import json
+import os
 import re
 import secrets
+import stat
+import tempfile
 import time
 import unicodedata
 import zipfile
-from dataclasses import dataclass, field
+from contextlib import suppress
+from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Callable
 
 from fastapi import FastAPI, HTTPException, Request
@@ -36,6 +41,8 @@ MAX_LIST_LIMIT = 100
 TICKET_TTL = 30 * 60.0
 MAX_PENDING_UPLOADS = 32
 MAX_PENDING_BYTES = 128 * 1024 * 1024
+MAX_META_BYTES = 64 * 1024
+RESOURCE_VERSION = 1
 
 ID_PATTERN = re.compile(r'^[A-Za-z0-9_-]{1,80}$')
 SHA256_PATTERN = re.compile(r'^[0-9a-fA-F]{64}$')
@@ -53,6 +60,11 @@ RESERVED_NAMES = frozenset({
 })
 META_KEYS = frozenset({'kind', 'title', 'description', 'fileName', 'size', 'sha256'})
 LOCAL_SPACE = 'local'
+ACCOUNT_ROLES = ('teacher', 'student')
+RESOURCE_META_KEYS = frozenset({
+    'v', 'id', 'space', 'owner', 'role', 'kind', 'title', 'description',
+    'fileName', 'size', 'sha256', 'createdNs', 'createdAt',
+})
 
 MSG_LOGIN = '请先登录。'
 MSG_FORBIDDEN = '当前账户没有执行此操作的权限。'
@@ -63,10 +75,19 @@ MSG_UPLOAD_INCOMPLETE = '上传尚未完成，请重新开始。'
 MSG_HASH = '文件校验未通过，请重新上传。'
 MSG_TOO_LARGE = '请求大小无效。'
 MSG_RATE = '请求频繁，请稍后再试。'
+MSG_STORAGE = '共享文件暂时不可用，请稍后重试。'
 
 
 class _Invalid(ValueError):
     """A request failed contract validation."""
+
+
+class _StorageError(Exception):
+    """Local persistence failed; the same request may succeed when retried."""
+
+
+class _CorruptResource(_StorageError):
+    """Stored bytes no longer match the metadata recorded at publish time."""
 
 
 def _units(value: object) -> int:
@@ -89,6 +110,22 @@ def _format_time(ns: int) -> str:
     seconds, remainder = divmod(ns, 1_000_000_000)
     value = datetime.fromtimestamp(seconds, tz=timezone.utc).replace(microsecond=remainder // 1000)
     return value.strftime('%Y-%m-%dT%H:%M:%S.%fZ')
+
+
+_HEADROOM_NS = 1_000_000_000
+
+
+def _can_sort_later(created_ns: int) -> bool:
+    """Whether a resource created at ``created_ns`` leaves room for a later one.
+
+    Startup validation and publish use the same rule so a published resource
+    is always accepted by the next startup.
+    """
+    try:
+        _format_time(created_ns + _HEADROOM_NS)
+    except (OverflowError, OSError, ValueError):
+        return False
+    return True
 
 
 def _extension(name: str) -> str | None:
@@ -247,6 +284,84 @@ def _valid_content(kind: str, file_name: str, data: bytes) -> bool:
     return False
 
 
+def _atomic_write(path: Path, data: bytes, *, durable: bool = False) -> None:
+    """Write next to the target and swap in, so readers never observe a partial file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=path.parent, prefix='.write-', suffix='.tmp',
+                                         delete=False) as handle:
+            tmp = Path(handle.name)
+            handle.write(data)
+            handle.flush()
+            if durable:
+                os.fsync(handle.fileno())
+        os.replace(tmp, path)
+        tmp = None
+    finally:
+        if tmp is not None:
+            with suppress(OSError):
+                tmp.unlink(missing_ok=True)
+
+
+def _is_link(path: Path) -> bool:
+    """True for symlinks and Windows junctions, which must never be followed."""
+    try:
+        return path.is_symlink() or path.is_junction()
+    except OSError:
+        return True
+
+
+def _force_unlink(path: Path) -> None:
+    """Remove a file, clearing a Windows read-only attribute before one retry."""
+    try:
+        os.unlink(path)
+        return
+    except OSError:
+        pass
+    with suppress(OSError):
+        os.chmod(path, stat.S_IWRITE)
+    with suppress(OSError):
+        os.unlink(path)
+
+
+def _force_rmdir(path: Path) -> None:
+    try:
+        os.rmdir(path)
+        return
+    except OSError:
+        pass
+    with suppress(OSError):
+        os.chmod(path, stat.S_IWRITE)
+    with suppress(OSError):
+        os.rmdir(path)
+
+
+def _remove_entry(path: Path) -> None:
+    """Best effort removal that never follows a link out of the storage root."""
+    try:
+        info = os.lstat(path)
+    except OSError:
+        return
+    if stat.S_ISLNK(info.st_mode) or _is_link(path):
+        try:
+            os.unlink(path)
+        except OSError:
+            with suppress(OSError):
+                os.rmdir(path)
+        return
+    if stat.S_ISDIR(info.st_mode):
+        try:
+            children = list(os.scandir(path))
+        except OSError:
+            return
+        for child in children:
+            _remove_entry(Path(child.path))
+        _force_rmdir(path)
+        return
+    _force_unlink(path)
+
+
 @dataclass
 class _UploadTicket:
     upload_id: str
@@ -262,7 +377,7 @@ class _UploadTicket:
     sha256: str
     expires_at: float
     created_at: float
-    parts: list[bytes] = field(default_factory=list)
+    part_count: int = 0
     received: int = 0
     state: str = 'open'
     resource_id: str | None = None
@@ -282,24 +397,274 @@ class _Resource:
     sha256: str
     created_ns: int
     created_at: str
-    data: bytes
+
+
+def _resource_meta(resource: _Resource) -> dict:
+    return {
+        'v': RESOURCE_VERSION,
+        'id': resource.id,
+        'space': resource.space,
+        'owner': resource.owner,
+        'role': resource.role,
+        'kind': resource.kind,
+        'title': resource.title,
+        'description': resource.description,
+        'fileName': resource.file_name,
+        'size': resource.size,
+        'sha256': resource.sha256,
+        'createdNs': resource.created_ns,
+        'createdAt': resource.created_at,
+    }
+
+
+def _resource_from_stored(payload: object, expected_id: str) -> _Resource:
+    if not isinstance(payload, dict) or set(payload) != RESOURCE_META_KEYS:
+        raise _Invalid()
+    if type(payload['v']) is not int or payload['v'] != RESOURCE_VERSION:
+        raise _Invalid()
+    resource_id = payload['id']
+    if (not isinstance(resource_id, str) or resource_id != expected_id
+            or not ID_PATTERN.fullmatch(resource_id)):
+        raise _Invalid()
+    if payload['space'] != LOCAL_SPACE:
+        raise _Invalid()
+    owner = payload['owner']
+    role = payload['role']
+    if owner not in ACCOUNT_ROLES or role != owner:
+        raise _Invalid()
+    kind = payload['kind']
+    if kind not in ('document', 'skill'):
+        raise _Invalid()
+    title = payload['title']
+    if not isinstance(title, str) or title != title.strip():
+        raise _Invalid()
+    if not 1 <= _units(title) <= MAX_TITLE_UNITS:
+        raise _Invalid()
+    description = payload['description']
+    if not isinstance(description, str) or not 0 <= _units(description) <= MAX_DESCRIPTION_UNITS:
+        raise _Invalid()
+    file_name = payload['fileName']
+    if not _valid_file_name(file_name) or not _valid_kind_extension(kind, file_name):
+        raise _Invalid()
+    size = payload['size']
+    if type(size) is not int or not 1 <= size <= MAX_FILE_BYTES:
+        raise _Invalid()
+    sha256 = payload['sha256']
+    if not isinstance(sha256, str) or not HASH_PATTERN.fullmatch(sha256):
+        raise _Invalid()
+    created_ns = payload['createdNs']
+    if type(created_ns) is not int or created_ns <= 0:
+        raise _Invalid()
+    created_at = payload['createdAt']
+    try:
+        formatted = _format_time(created_ns)
+    except (OverflowError, OSError, ValueError):
+        raise _Invalid() from None
+    if not isinstance(created_at, str) or created_at != formatted:
+        raise _Invalid()
+    # Keep one second of headroom so a publish after restart can always sort later.
+    if not _can_sort_later(created_ns):
+        raise _Invalid() from None
+    return _Resource(
+        id=resource_id, space=LOCAL_SPACE, owner=owner, role=role, kind=kind,
+        title=title, description=description, file_name=file_name, size=size,
+        sha256=sha256, created_ns=created_ns, created_at=created_at)
 
 
 class SharingService:
-    """In-process store for one backend run; pending uploads expire and are purged."""
+    """Durable local store for one backend process; resources outlive the process."""
 
-    def __init__(self):
+    def __init__(self, root: Path | str):
+        self.root = Path(root)
+        self.resources_dir = self.root / 'resources'
+        self.tmp_dir = self.root / 'tmp'
         self.lock = asyncio.Lock()
         self.uploads: dict[str, _UploadTicket] = {}
         self.resources: dict[str, _Resource] = {}
+        self.ready = False
         self._cursor_key = secrets.token_bytes(32)
         self._last_ns = 0
+
+    # -- startup and storage housekeeping -------------------------------------
+
+    def load(self) -> None:
+        """Load verified resources and drop uploads left by a previous process."""
+        self.resources.clear()
+        self.uploads.clear()
+        self._last_ns = 0
+        self.ready = False
+        # A linked root or resources directory could point outside the data root: never follow it.
+        if _is_link(self.root) or _is_link(self.resources_dir):
+            return
+        try:
+            self.resources_dir.mkdir(parents=True, exist_ok=True)
+            self._clear_temp()
+            self._scan_resources()
+        except OSError:
+            self.resources.clear()
+            self._last_ns = 0
+            return
+        self.ready = True
+
+    def _clear_temp(self) -> None:
+        # Upload tickets are bound to a live session, so parts from a previous run can never finish.
+        _remove_entry(self.tmp_dir)
+
+    def _scan_resources(self) -> None:
+        entries = list(self.resources_dir.iterdir())
+        candidates: dict[str, dict[str, Path]] = {}
+        unknown: list[Path] = []
+        for entry in entries:
+            try:
+                regular = not entry.is_symlink() and entry.is_file()
+            except OSError:
+                regular = False
+            stem, dot, extension = entry.name.rpartition('.')
+            if regular and dot and extension in ('json', 'bin') and ID_PATTERN.fullmatch(stem):
+                candidates.setdefault(stem, {})[extension] = entry
+            else:
+                unknown.append(entry)
+        for stem, files in candidates.items():
+            resource = self._load_resource(stem, files.get('json'), files.get('bin'))
+            if resource is None:
+                for path in files.values():
+                    self._discard(path)
+                continue
+            self.resources[resource.id] = resource
+            self._last_ns = max(self._last_ns, resource.created_ns)
+        for path in unknown:
+            self._discard(path)
+
+    def _load_resource(self, expected_id: str, meta_path: Path | None,
+                       blob_path: Path | None) -> _Resource | None:
+        if meta_path is None or blob_path is None:
+            return None
+        try:
+            if meta_path.stat().st_size > MAX_META_BYTES:
+                return None
+            resource = _resource_from_stored(_parse_json(meta_path.read_bytes()), expected_id)
+            if blob_path.stat().st_size != resource.size:
+                return None
+            data = blob_path.read_bytes()
+        except (OSError, ValueError, TypeError, OverflowError):
+            return None
+        if len(data) != resource.size or hashlib.sha256(data).hexdigest() != resource.sha256:
+            return None
+        return resource
+
+    def _discard(self, path: Path) -> None:
+        """Best effort removal of a file or directory left in storage."""
+        _remove_entry(path)
+
+    # -- pending uploads -------------------------------------------------------
+
+    def _upload_dir(self, upload_id: str) -> Path:
+        return self.tmp_dir / upload_id
+
+    def _part_path(self, upload_id: str, index: int) -> Path:
+        return self._upload_dir(upload_id) / f'part-{index}'
+
+    def prepare_upload(self, upload_id: str) -> None:
+        try:
+            self._upload_dir(upload_id).mkdir(parents=True, exist_ok=True)
+        except OSError:
+            raise _StorageError() from None
+
+    def write_part(self, upload_id: str, index: int, data: bytes) -> None:
+        try:
+            _atomic_write(self._part_path(upload_id, index), data)
+        except OSError:
+            raise _StorageError() from None
+
+    def read_part(self, upload_id: str, index: int) -> bytes:
+        try:
+            return self._part_path(upload_id, index).read_bytes()
+        except OSError:
+            raise _StorageError() from None
+
+    def drop_upload(self, upload_id: str) -> None:
+        """Best effort removal of a ticket's temporary directory."""
+        _remove_entry(self._upload_dir(upload_id))
+
+    def assemble_parts(self, upload_id: str, ticket: _UploadTicket) -> bytes:
+        chunks: list[bytes] = []
+        remaining = ticket.size
+        for index in range(ticket.part_count):
+            expected = min(PART_SIZE, remaining)
+            if expected <= 0:
+                raise _Invalid()
+            chunk = self.read_part(upload_id, index)
+            if len(chunk) != expected:
+                raise _Invalid()
+            chunks.append(chunk)
+            remaining -= expected
+        if remaining != 0:
+            raise _Invalid()
+        return b''.join(chunks)
+
+    def fail_upload(self, ticket: _UploadTicket) -> None:
+        ticket.state = 'failed'
+        ticket.part_count = 0
+        ticket.received = 0
+        self.drop_upload(ticket.upload_id)
+
+    # -- published resources ---------------------------------------------------
+
+    def publish_resource(self, resource: _Resource, data: bytes) -> None:
+        """Write the blob first and the metadata last: the metadata is the commit point."""
+        blob = self.resources_dir / f'{resource.id}.bin'
+        metadata = self.resources_dir / f'{resource.id}.json'
+        payload = json.dumps(_resource_meta(resource), ensure_ascii=False,
+                             separators=(',', ':')).encode('utf-8')
+        try:
+            _atomic_write(blob, data, durable=True)
+        except OSError:
+            raise _StorageError() from None
+        try:
+            _atomic_write(metadata, payload, durable=True)
+        except OSError:
+            with suppress(OSError):
+                blob.unlink(missing_ok=True)
+            raise _StorageError() from None
+
+    def read_resource(self, resource: _Resource) -> bytes:
+        path = self.resources_dir / f'{resource.id}.bin'
+        try:
+            data = path.read_bytes()
+        except FileNotFoundError:
+            raise _CorruptResource() from None
+        except OSError:
+            raise _StorageError() from None
+        if len(data) != resource.size or hashlib.sha256(data).hexdigest() != resource.sha256:
+            raise _CorruptResource()
+        return data
+
+    def unlink_resource(self, resource_id: str) -> None:
+        """Remove metadata first: once it is gone the resource is withdrawn even if the blob stays."""
+        metadata = self.resources_dir / f'{resource_id}.json'
+        try:
+            metadata.unlink(missing_ok=True)
+        except OSError:
+            raise _StorageError() from None
+        self._discard(self.resources_dir / f'{resource_id}.bin')
+
+    def forget_resource(self, resource: _Resource) -> None:
+        """Best effort self-heal for a resource whose stored bytes failed verification."""
+        self.resources.pop(resource.id, None)
+        try:
+            (self.resources_dir / f'{resource.id}.json').unlink(missing_ok=True)
+        except OSError:
+            pass
+        self._discard(self.resources_dir / f'{resource.id}.bin')
+
+    # -- tickets, ordering and cursors ----------------------------------------
 
     def cleanup(self, now: float | None = None) -> None:
         now = time.monotonic() if now is None else now
         for upload_id, ticket in list(self.uploads.items()):
             if ticket.expires_at <= now:
                 del self.uploads[upload_id]
+                self.drop_upload(upload_id)
 
     async def revoke_session(self, token: bytes) -> None:
         digest = _session_digest(token)
@@ -307,6 +672,7 @@ class SharingService:
             for upload_id, ticket in list(self.uploads.items()):
                 if ticket.token_digest == digest:
                     del self.uploads[upload_id]
+                    self.drop_upload(upload_id)
 
     def next_ns(self) -> int:
         now = time.time_ns()
@@ -358,7 +724,8 @@ class SharingService:
             raise _Invalid()
         filters = json.dumps([kind, query, mine], ensure_ascii=False,
                              separators=(',', ':')).encode('utf-8')
-        if (payload['v'] != 1 or payload['s'] != [LOCAL_SPACE, user]
+        if (type(payload['v']) is not int or payload['v'] != 1
+                or payload['s'] != [LOCAL_SPACE, user]
                 or payload['f'] != hashlib.sha256(filters).hexdigest()):
             raise _Invalid()
         key = payload['k']
@@ -396,9 +763,14 @@ def add_sharing_routes(api: FastAPI, auth, bearer: Callable[[Request], bytes],
                        service: SharingService) -> None:
     """Mount the six sharing routes on the local app."""
 
+    def require_storage() -> None:
+        if not service.ready:
+            raise HTTPException(503, MSG_STORAGE)
+
     @api.get('/sharing/v1/resources')
     async def list_resources(request: Request):
         space, user, _role = _identity(auth, bearer, request)
+        require_storage()
         query = request.query_params.get('q', '')
         try:
             if _units(query) > MAX_QUERY_UNITS:
@@ -468,6 +840,7 @@ def add_sharing_routes(api: FastAPI, auth, bearer: Callable[[Request], bytes],
     @api.post('/sharing/v1/uploads', status_code=201)
     async def create_upload(request: Request):
         space, user, role = _identity(auth, bearer, request)
+        require_storage()
         media_type = request.headers.get('content-type', '').split(';', 1)[0].strip().lower()
         if media_type != 'application/json':
             raise HTTPException(422, MSG_INVALID)
@@ -487,6 +860,10 @@ def add_sharing_routes(api: FastAPI, auth, bearer: Callable[[Request], bytes],
                     or sum(ticket.size for ticket in pending) + meta['size'] > MAX_PENDING_BYTES):
                 raise HTTPException(429, MSG_RATE)
             upload_id = 'up_' + secrets.token_hex(12)
+            try:
+                service.prepare_upload(upload_id)
+            except _StorageError:
+                raise HTTPException(503, MSG_STORAGE) from None
             service.uploads[upload_id] = _UploadTicket(
                 upload_id=upload_id, space=space, owner=user, role=role,
                 token_digest=token_digest, kind=meta['kind'], title=meta['title'],
@@ -498,6 +875,7 @@ def add_sharing_routes(api: FastAPI, auth, bearer: Callable[[Request], bytes],
     @api.post('/sharing/v1/uploads/{upload_id}/parts/{index}')
     async def upload_part(request: Request, upload_id: str, index: str):
         space, user, _role = _identity(auth, bearer, request)
+        require_storage()
         if not ID_PATTERN.fullmatch(upload_id):
             raise HTTPException(404, MSG_NOT_FOUND)
         if not re.fullmatch(r'(0|[1-9][0-9]{0,5})', index):
@@ -518,24 +896,33 @@ def add_sharing_routes(api: FastAPI, auth, bearer: Callable[[Request], bytes],
                 raise HTTPException(404, MSG_NOT_FOUND)
             if ticket.state != 'open':
                 raise HTTPException(409, MSG_CONFLICT)
-            if part_index < len(ticket.parts):
-                if ticket.parts[part_index] == raw:
+            if part_index < ticket.part_count:
+                try:
+                    existing = service.read_part(upload_id, part_index)
+                except _StorageError:
+                    raise HTTPException(503, MSG_STORAGE) from None
+                if existing == raw:
                     return Response(status_code=204)
                 raise HTTPException(409, MSG_CONFLICT)
-            if part_index > len(ticket.parts):
+            if part_index > ticket.part_count:
                 raise HTTPException(409, MSG_CONFLICT)
             remaining = ticket.size - ticket.received
             if remaining <= 0:
                 raise HTTPException(409, MSG_CONFLICT)
             if len(raw) != min(PART_SIZE, remaining):
                 raise HTTPException(422, MSG_INVALID)
-            ticket.parts.append(raw)
+            try:
+                service.write_part(upload_id, part_index, raw)
+            except _StorageError:
+                raise HTTPException(503, MSG_STORAGE) from None
+            ticket.part_count += 1
             ticket.received += len(raw)
         return Response(status_code=204)
 
     @api.post('/sharing/v1/uploads/{upload_id}/complete')
     async def complete_upload(request: Request, upload_id: str):
         space, user, _role = _identity(auth, bearer, request)
+        require_storage()
         if not ID_PATTERN.fullmatch(upload_id):
             raise HTTPException(404, MSG_NOT_FOUND)
         if len(await request.body()) != 0:
@@ -551,50 +938,69 @@ def add_sharing_routes(api: FastAPI, auth, bearer: Callable[[Request], bytes],
                 return Response(status_code=204)
             if ticket.state != 'open':
                 raise HTTPException(409, MSG_CONFLICT)
-            if ticket.received != ticket.size or sum(len(part) for part in ticket.parts) != ticket.size:
+            if ticket.received != ticket.size:
                 raise HTTPException(409, MSG_UPLOAD_INCOMPLETE)
-            data = b''.join(ticket.parts)
+            try:
+                data = service.assemble_parts(upload_id, ticket)
+            except _StorageError:
+                raise HTTPException(503, MSG_STORAGE) from None
+            except _Invalid:
+                service.fail_upload(ticket)
+                raise HTTPException(409, MSG_UPLOAD_INCOMPLETE) from None
             if len(data) != ticket.size:
-                ticket.state = 'failed'
-                ticket.parts.clear()
+                service.fail_upload(ticket)
                 raise HTTPException(422, MSG_INVALID)
             actual = hashlib.sha256(data).hexdigest()
             if not hmac.compare_digest(actual, ticket.sha256):
-                ticket.state = 'failed'
-                ticket.parts.clear()
+                service.fail_upload(ticket)
                 raise HTTPException(422, MSG_HASH)
             if not _valid_content(ticket.kind, ticket.file_name, data):
-                ticket.state = 'failed'
-                ticket.parts.clear()
+                service.fail_upload(ticket)
                 raise HTTPException(422, MSG_INVALID)
             resource_id = 'res_' + secrets.token_hex(12)
             created_ns = service.next_ns()
-            service.resources[resource_id] = _Resource(
-                id=resource_id, space=ticket.space, owner=ticket.owner, role=ticket.role,
-                kind=ticket.kind, title=ticket.title, description=ticket.description,
-                file_name=ticket.file_name, size=ticket.size, sha256=ticket.sha256,
-                created_ns=created_ns, created_at=_format_time(created_ns), data=data)
+            try:
+                created_at = _format_time(created_ns)
+                if not _can_sort_later(created_ns):
+                    raise _StorageError()
+                resource = _Resource(
+                    id=resource_id, space=ticket.space, owner=ticket.owner, role=ticket.role,
+                    kind=ticket.kind, title=ticket.title, description=ticket.description,
+                    file_name=ticket.file_name, size=ticket.size, sha256=ticket.sha256,
+                    created_ns=created_ns, created_at=created_at)
+                service.publish_resource(resource, data)
+            except (_StorageError, OverflowError, OSError, ValueError):
+                raise HTTPException(503, MSG_STORAGE) from None
+            service.resources[resource_id] = resource
             ticket.state = 'completed'
             ticket.resource_id = resource_id
-            ticket.parts.clear()
+            service.drop_upload(upload_id)
         return Response(status_code=204)
 
     @api.get('/sharing/v1/resources/{resource_id}/content')
     async def download_resource(request: Request, resource_id: str):
         space, _user, _role = _identity(auth, bearer, request)
+        require_storage()
         if not ID_PATTERN.fullmatch(resource_id):
             raise HTTPException(404, MSG_NOT_FOUND)
         async with service.lock:
             resource = service.resources.get(resource_id)
             if resource is None or resource.space != space:
                 raise HTTPException(404, MSG_NOT_FOUND)
-            data, size = resource.data, resource.size
+            try:
+                data = service.read_resource(resource)
+            except _CorruptResource:
+                service.forget_resource(resource)
+                raise HTTPException(503, MSG_STORAGE) from None
+            except _StorageError:
+                raise HTTPException(503, MSG_STORAGE) from None
         return Response(content=data, media_type='application/octet-stream',
-                        headers={'Content-Length': str(size)})
+                        headers={'Content-Length': str(len(data))})
 
     @api.delete('/sharing/v1/resources/{resource_id}')
     async def withdraw_resource(request: Request, resource_id: str):
         space, user, _role = _identity(auth, bearer, request)
+        require_storage()
         if not ID_PATTERN.fullmatch(resource_id):
             raise HTTPException(404, MSG_NOT_FOUND)
         async with service.lock:
@@ -603,8 +1009,13 @@ def add_sharing_routes(api: FastAPI, auth, bearer: Callable[[Request], bytes],
                 raise HTTPException(404, MSG_NOT_FOUND)
             if resource.owner != user:
                 raise HTTPException(403, MSG_FORBIDDEN)
+            try:
+                service.unlink_resource(resource_id)
+            except _StorageError:
+                raise HTTPException(503, MSG_STORAGE) from None
             del service.resources[resource_id]
             for upload_id, ticket in list(service.uploads.items()):
                 if ticket.resource_id == resource_id:
                     del service.uploads[upload_id]
+                    service.drop_upload(upload_id)
         return Response(status_code=204)

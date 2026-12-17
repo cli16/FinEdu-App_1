@@ -64,7 +64,7 @@ def create_app(token: str, vault: Vault, transport=None,
     if not token:
         raise ValueError('Session token required')
     auth = Auth(accounts or AccountStore())
-    sharing = SharingService()
+    sharing = SharingService(auth.store.path.parent / 'sharing')
     account_lock = asyncio.Lock()
     credential_lock = asyncio.Lock()
     catalog_lock = asyncio.Lock()
@@ -79,7 +79,8 @@ def create_app(token: str, vault: Vault, transport=None,
         while True:
             await asyncio.sleep(60)
             scheduler.prune()
-            sharing.cleanup()
+            async with sharing.lock:
+                sharing.cleanup()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -89,6 +90,7 @@ def create_app(token: str, vault: Vault, transport=None,
             await asyncio.get_running_loop().run_in_executor(pool, auth.load)
             if 'student' in auth.records:
                 workspace = Workspace(auth.store.path.parent, auth.records['student']['salt'])
+            await asyncio.get_running_loop().run_in_executor(pool, sharing.load)
             async with httpx.AsyncClient(transport=transport, trust_env=False,
                                          timeout=httpx.Timeout(10, read=1800),
                                          limits=httpx.Limits(max_connections=MAX_GENERATION_REQUESTS + 1)) as client:

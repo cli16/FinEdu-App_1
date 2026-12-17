@@ -90,7 +90,7 @@ try {
 
 从主窗口左侧「共享平台」进入，可按文档、技能或「只看我的发布」筛选、搜索、下载、发布和撤回自己的资源。「返回工作台」回到原对话。文档支持 PDF、DOCX、PPTX、XLSX、Markdown 和纯文本，技能为单个 `.md` 文件，单文件上限 20 MiB。下载不会自动安装或运行技能。
 
-**本机默认在进程内提供共享服务，数据仅保存在内存中，重启后清空，尚未部署跨设备共享服务。** 后端开发者见 [共享平台 API v1 接口文档](docs/sharing-api.md)。
+**本机默认提供共享服务，已发布资源保存在 `%LOCALAPPDATA%\FinEduApp\sharing\`，重启应用或重新登录后仍可查看、下载和撤回；未完成的上传和分页游标不跨重启保留，需重新上传或刷新列表。尚未部署跨设备共享服务。** 后端开发者见 [共享平台 API v1 接口文档](docs/sharing-api.md)。
 
 ### 备课讨论与学习教练
 
@@ -228,15 +228,16 @@ try {
 | `workspaces\student\study-coach\` | 学习教练的学习档案（仅 `student`）。`profile.md`、`plan\plan.md` 和 `reports\<YYYY-Www>.md` 需要确认写入，`progress\progress.json` 和 `mistakes\mistakes.csv` 自动更新。导出文件保存在 `reports\` 和 `progress\`。档案不保存聊天记录，不参与学习记忆注入。 |
 | `student-reminders.json` | 本机学习提醒开关和每日、每周已读日期，不含档案内容。 |
 | `deliveries\` | 练习生成交付文件。每次成功生成写入 `.md`、`.docx` 和分页 `.png`；不会自动清理，可手动删除。 |
+| `sharing\` | 共享平台本机资源：`resources\<id>.bin` 保存文件字节，`resources\<id>.json` 保存 v=1 元数据（不含令牌、密钥或本机绝对路径），`tmp\<uploadId>\part-<index>` 保存未完成上传的分片。已发布资源重启后保留；启动时校验并清理损坏文件和未完成分片，可整体删除。 |
 
 **同一个 Windows 用户下只有一份 `secret.dpapi`，并非每个演示账户各存一份。** 登录时，非空的 `FINEDU_DEEPSEEK_KEY` 优先；格式有效时会尝试用当前账户重新加密并覆盖密文。没有变量时才尝试解开已有密文。因此，切换账户后可能需要重新提供密钥。变量格式错误时不会回退到旧密文。
 
-切换演示账户不会自动清空当前窗口中的对话。演示口令是公开的，不能用来隔离不同使用者的资料。退出登录会取消进行中任务并清除本次运行的密钥状态，但不会删除本次运行已生成的会话记录；共用设备时请先保存所需内容并退出应用，避免向其他人暴露历史记录或密钥。不要把密钥写进提问、截图、日志或提交到版本库；怀疑密钥泄露时应在服务平台撤销或轮换，清除本地文件不能撤销远端密钥。
+切换演示账户不会自动清空当前窗口中的对话。演示口令是公开的，不能用来隔离不同使用者的资料。退出登录会取消进行中任务、清除本次运行的密钥状态并清理共享平台未完成上传，但不会删除本次运行已生成的会话记录；共用设备时请先保存所需内容并退出应用，避免向其他人暴露历史记录或密钥。不要把密钥写进提问、截图、日志或提交到版本库；怀疑密钥泄露时应在服务平台撤销或轮换，清除本地文件不能撤销远端密钥。
 
 ### 哪些数据会离开本机
 
 - **登录**在本机完成。WPF 启动一个 Python 子进程，服务只监听 `127.0.0.1` 的随机端口。登录口令先经 DPAPI 封装，本地接口使用进程会话令牌和登录令牌。
-- **共享平台**接入服务后会按当前登录身份查询资源，确认发布时上传你选择的文件、文件名、标题、简介等信息。发布前请检查文件内容和内嵌个人信息；撤回不能删除他人已下载的副本。不会自动上传对话或学习档案。
+- **共享平台**当前只在本机保存和查询资源，不会自动上传对话或学习档案。接入远端共享服务后会按当前登录身份查询资源，确认发布时上传你选择的文件、文件名、标题、简介等信息；本机共享文件只写入 `%LOCALAPPDATA%\FinEduApp\sharing\`，不写入令牌、密钥或本机绝对路径。发布前请检查文件内容和内嵌个人信息；撤回不能删除他人已下载的副本。
 - **加载模型**时，后端通过 HTTPS 请求 DeepSeek 的 `/models`。**提交任务**时，请求 `/chat/completions`，发送所选模型、生成参数、模式提示词、当前输入及适用的对话历史。
 - **会话与任务列表**仅保留在本次运行的内存中。学生工作区按上文单独保存并使用学习数据，不保存完整聊天记录、原始输入字段或思考过程。作业点评和错题可能引用题干及作答。复制到系统剪贴板的内容由用户自行管理。
 - **学习教练**：提交学习教练回答时，会随请求发送固定的「学习方法论 Skill」正文、学习档案更新规则，以及当前学习档案的快照（画像、周计划、进度、错题本，注入时各有字符上限并按需截断；周报只列周次）；教练请求不携带学习记忆。回答中用于写入档案的 `FINEDU_STUDY:{…}` 隐藏指令由后端剥离，不会出现在正文、复制内容或导出文件中；档案保存在本机，不写入会话记录或日志。学习档案随每次教练请求发送给 DeepSeek，请勿在其中填写个人信息或密钥。
@@ -254,6 +255,7 @@ try {
 | 文件交付 | 仅「练习生成」成功后生成；Word 为独立 Word 排版，公式为原生公式对象（OMML，无法转换时回退 Unicode 线性文本）；PNG 为 A4（1588×2246 像素），最多 20 页，超出部分不输出；文件写入本机 `deliveries\` 后保留，不随清空会话或退出删除 |
 | 学习记忆 | 仅 `student` 可查看和删除（无手动添加）；由 AI 在练习生成中自动记录（模型决定，单次回答最多 5 条）或由作业点评自动记薄弱点；最多 200 条，单条内容 1–1000 字，学科/知识点最多 60 字，标签最多 10 个（每个 ≤30 字），依据最多 500 字，按「类型 + 学科 + 归一化内容」去重合并；旧版 500 字学习记忆首次打开自动迁移为 1 条「笔记」；答疑与练习每次最多携带 20 条（优先偏好、目标、薄弱点、笔记，单条内容最多 300 字，总长 ≤4000 字符），作业点评不携带；记忆只保存在本机，不接入外部 MCP，也不跨工作区共享 |
 | 学习教练与学习档案 | 仅 `student` 可进入学习教练模式与读取学习档案（`teacher` 提交教练任务 403 `仅学生账户可使用学习教练。`、读取档案 403 `仅学生账户可访问学习工作区。`）；学习档案由 AI 自动读写，没有手动编辑入口；每轮最多应用 20 条档案写入指令，无效或超限的指令逐条跳过、不影响回答；单份画像/周计划/周报各 ≤20000 字符，单份周报最多保留 12 份，错题 500 条、任务 400 条、知识点掌握度 200 项；写入失败不影响回答与任务状态；学习教练不读取、不写入学习记忆，也不评分或写入成绩 |
+| 共享平台 | 单文件上限 20 MiB，按 192000 字节分片上传；未完成上传最多 32 个、合计 128 MiB，票据 30 分钟过期；已发布资源保存在 `%LOCALAPPDATA%\FinEduApp\sharing\`，重启应用或重新登录后保留；未完成上传与分页游标不跨重启保留；存储不可用时共享接口返回 503，登录与其他功能不受影响 |
 
 ## 常见问题
 
@@ -267,6 +269,8 @@ try {
 | 模型列表不可用，或发送按钮不可用 | 检查密钥状态和网络，再从模型菜单刷新。后端不读取系统代理环境变量。发送还需要非空输入、已选模型，且当前对话没有正在生成的回答。 |
 | 登录失效 / 本地服务已断开 | 点击左下角账户按钮重连并重新登录。断开时进行中的任务会标为失败；核对状态后再决定是否重新提交。 |
 | 退出登录后会发生什么 | 在切换账户对话框中点击「退出登录」会取消进行中的任务、清除本次运行的密钥状态并重新打开登录页；在登录页点击「取消」会停在未登录主窗口（输入区禁用、模式入口隐藏），点击左下角账户可重新登录。退出登录不会删除本次运行已生成的会话记录；共用设备请退出应用。 |
+| 共享平台的数据在哪里，重启后还在吗 | 已发布资源在 `%LOCALAPPDATA%\FinEduApp\sharing\`（`resources\` 与 `tmp\`）。重启应用或重新登录后已发布资源仍可查看、下载和撤回；未完成的上传需重新上传，重新进入共享平台会刷新列表。退出登录会清理该会话的未完成上传。删除 `sharing\` 可清空本机全部共享文件，应用没有清空界面。 |
+| 共享平台提示暂时不可用 | 检查 `%LOCALAPPDATA%\FinEduApp\sharing\` 是否可读写、磁盘空间是否充足，然后重启应用重试；登录与其他功能不受影响。若某个已发布文件损坏或丢失，下载时该资源会从本机存储移除并返回 503，刷新列表后重新发布即可。 |
 | 更新源码后界面仍是旧版 | 退出正在运行的 FinEdu，按下节手动执行 Release 构建。`Start.cmd` 仅在找不到可执行文件时构建。 |
 | 交付文件打不开，或提示「打开失败」 | Word 与图片需要系统默认程序关联；点击「打开文件夹」定位到 `deliveries\` 后手动打开。Markdown 始终可在应用内「文档预览」查看，也可用窗口右上角的「用系统程序打开」。 |
 | 旧版「学习记忆」的内容不见了 | 旧版最多 500 字的内容会在首次打开学生工作区时自动迁移为一条「笔记」（来源「旧版学习记忆」）；旧输入框已换为记忆列表。迁移只执行一次；之后可在新列表中删除该条。 |
@@ -306,13 +310,16 @@ powershell -NoProfile -File .\tests\ui_login.ps1
 # 登录 + 学生工作区/学习记忆 + 学习教练与学习档案 UIA 冒烟（无夹具首启：记忆空态无手动入口、教练欢迎区/示例/提示词回填 → 写入夹具后：教练欢迎区、主窗口内学习档案视图六页签、周报内嵌预览/导出 Word、记忆查看/删除 → 重启保留与错题切换），并重截 images/FinEdu-student.png、images/FinEdu-workspace.png、images/FinEdu-coach.png、images/FinEdu-archive.png
 powershell -NoProfile -File .\tests\ui_login.ps1 -StudyPreview
 
+# 共享平台回归（路由契约、本机持久化与真实后端进程重启；使用隔离临时账户目录，不写真实用户数据）
+.\.venv\Scripts\python.exe -m unittest tests.test_sharing tests.test_sharing_persistence tests.test_sharing_restart -v
+
 # 可选：-UpdatePreviews 另重截 images/FinEdu-login.png、images/FinEdu-preview.png（也重截 images/FinEdu-student.png、images/FinEdu-workspace.png、images/FinEdu-coach.png、images/FinEdu-archive.png）；-EvidenceDir <目录> 另存 16 张流程截图（01–04 学习记忆，05–16 学习教练/学习档案/周报/返回教练）
 
 # 启动桌面应用；无需另行启动 Uvicorn
 .\Start.cmd
 ```
 
-Python 离线测试共 95 项（service 24、framing 5、metadata 5、auth 10、workspace 6、memory 18、study 23、parallel_workflow 4），覆盖学习教练审批、账户与档案隔离、任务调度、模型参数和并行委派等。另用 `dotnet run --project tests\StudyChecks\StudyChecks.csproj -c Release` 检查学习提醒、跨年周次和 Office 格式；在命令末尾追加 `-- <UI证据目录>` 可校验桌面导出的测试夹具。它们不代替 WPF 界面检查或真实模型联机验收。应用依赖单个后端进程内的会话、目录和队列状态，请勿改用多个 Uvicorn worker。
+Python 离线测试共 125 项（service 24、framing 5、metadata 5、auth 10、workspace 6、memory 18、study 23、parallel_workflow 4、sharing 10、sharing_persistence 16、sharing_restart 4），覆盖学习教练审批、账户与档案隔离、任务调度、模型参数、并行委派和共享平台持久化等。另用 `dotnet run --project tests\StudyChecks\StudyChecks.csproj -c Release` 检查学习提醒、跨年周次和 Office 格式；在命令末尾追加 `-- <UI证据目录>` 可校验桌面导出的测试夹具。它们不代替 WPF 界面检查或真实模型联机验收。应用依赖单个后端进程内的会话、任务队列与密钥状态；共享平台已发布资源保存在本机 `sharing\` 目录，上传票据与分页游标不跨重启保留，同一共享数据目录只支持一个后端进程，请勿改用多个 Uvicorn worker。
 
 ### 源码导航
 
@@ -325,10 +332,11 @@ Python 离线测试共 95 项（service 24、framing 5、metadata 5、auth 10、
 | [Markdown](desktop/MarkdownRenderer.cs) · [LaTeX](desktop/LatexRenderer.cs) · [思考面板](desktop/ThinkingPanel.xaml) | 回答排版与折叠显示 |
 | [文件交付](desktop/Delivery.cs) · [Word 独立排版](desktop/WorksheetDocx.cs) · [OMML 公式](desktop/LatexOmml.cs) · [PNG 分页](desktop/PngDocumentRenderer.cs) · [文档预览](desktop/DocumentWindow.xaml) | 练习生成交付包、独立 Word 排版与原生公式、A4 分页与内建 Markdown 预览窗口 |
 | [后端入口](backend/__main__.py) · [本机接口](backend/api.py) · [模型与调度](backend/agent.py) · [学习记忆服务](backend/memory.py) | 服务生命周期、请求校验、DeepSeek 调用和任务队列；进程内 MCP 记忆服务（`remember`/`recall`/`forget`/`overview`）、注入选条、模型自动记忆（隐藏指令解析/剥离/自动记录）；coach 任务与档案快照注入 |
+| [共享平台文档](docs/sharing-api.md) · [共享平台后端](backend/sharing.py) · [共享平台客户端](desktop/SharingApi.cs) · [共享平台界面](desktop/SharingView.xaml) | 本机 `/sharing/v1` 六个路由与 `%LOCALAPPDATA%\FinEduApp\sharing\` 持久化存储（启动校验清理、原子发布、下载复核与自愈、503 边界）；WPF 共享平台视图、分片上传、下载校验与撤回客户端；测试见 `tests/test_sharing*.py` |
 | [学习工作区存储](backend/workspace.py) · [学生工作区界面](desktop/StudentWorkspace.xaml) | 成绩、评价与学习记忆的 DPAPI 存储、旧 500 字笔记迁移；记忆列表与删除界面（无手动添加） |
 | [学习教练与学习档案后端](backend/study.py) · [学习方法论 Skill](backend/skills/study-coach/SKILL.md) · [学习档案视图](desktop/StudyArchiveView.xaml) · [学习档案视图逻辑](desktop/StudyArchiveView.xaml.cs) | 七步学习闭环 Skill 的加载与提示词构建、`FINEDU_STUDY:` 隐藏指令剥离/六种档案 op 校验与写入、`/study/archive` 读取；主窗口内学习档案视图只读查看、内嵌周报预览与导出 Word、打开档案文件夹 |
 | [预览截图](images/) | README 展示用界面截图：主界面、多轮对话、会话菜单、思考滑块、登录页、学生工作区、最近状态与学习记忆、学习教练、学习档案 | UI 改动后用 `tests/ui_login.ps1` 重截同名文件（`-StudyPreview` / `-UpdatePreviews`）；目录名保持 `images/` |
-| [学习教练测试](tests/test_study.py) · [学习记忆测试](tests/test_memory.py) · [学习工作区测试](tests/test_workspace.py) | 学习教练/学习档案 12 项、内嵌 MCP 学习记忆 18 项、学习工作区 6 项离线回归测试 |
+| [学习教练测试](tests/test_study.py) · [学习记忆测试](tests/test_memory.py) · [学习工作区测试](tests/test_workspace.py) | 学习教练/学习档案 23 项、内嵌 MCP 学习记忆 18 项、学习工作区 6 项离线回归测试 |
 | [账户](backend/accounts.py) · [密钥存储](backend/vault.py) · [测试](tests/) | 本地认证、DPAPI 与回归测试 |
 
 ### 程序元数据
