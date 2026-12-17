@@ -107,6 +107,18 @@ try {
 - **停止或另开对话**：排队或生成时，发送箭头变为停止方块。可以先写下一问，但同一对话需要等本轮结束后才能再次发送。要并行处理另一个问题，点击侧栏「＋ 新建任务」。
 - **上下文范围**：只使用当前对话中成功完成的历史消息。失败、取消的轮次和思考过程不会随追问发送。对话很长时优先保留最近消息；希望模型继续使用早期条件时，请在追问中重述。
 
+### 智能输入建议
+
+输入框为空时，FinEdu 会在框内用浅灰色 Ghost Text 提示一条你接下来可能想输入的消息，末尾带一个「Tab 填入」键帽。建议由主模型在生成回答时一并给出，不额外发起模型请求。
+
+- **填入**：按 `Tab`，或点击建议文字、键帽，都会把整条建议一次性填入输入框，光标移到末尾，可以继续编辑；**不会自动发送**，仍需 `Ctrl + Enter` 或点击发送箭头。
+- **关闭**：按 `Esc` 关闭本轮建议。开始输入、粘贴或使用输入法组合输入时立即隐藏，输入清空后才重新出现。
+- **不属于输入内容**：建议不写入输入框文本，不计入字数统计，不影响发送按钮启用，也不会进入历史记录、剪贴板或提交给模型。空输入框按 `Enter` 不会发送建议；没有可用建议时，`Tab` 保持原有键盘导航。
+- **建议来源**：结合当前账户身份、模式、最近几轮对话和最新一条已完成的回答；单次任务（备课设计、练习生成、作业点评）不携带历史时，建议独立成立。回答生成中、任务取消或失败时不显示建议，已有草稿时不会覆盖。
+- **按对话隔离**：每个对话各自维护建议，切换会话不会串用；新建任务和切换账户会清空建议。建议只保存在本次运行的内存中，重启后不恢复；等待审批或确认敏感操作时暂停显示。
+- **开关**：在「设置 → 智能输入建议」中可关闭，关闭后完全停用并恢复原有 placeholder。默认开启，开关保存在 `%LOCALAPPDATA%\FinEduApp\suggestion-settings.json`。
+- **内容边界**：只接受单条纯文本建议，提示词要求 15–60 个中文字符，后端只接受 1–60 字符且不含结构化符号、内部指令与敏感词的建议；界面过长时截断并保留键帽。模型输出的 `FINEDU_SUGGESTION:{…}` 隐藏标记由后端剥离，不会出现在回答、复制内容、导出文件、学习档案或历史上下文中，也不会触发档案写入或工具调用。解析失败或没有有效建议时降级为原有 placeholder，不影响正常回答。
+
 ### 学习教练（仅学生界面）
 
 用 `student` 登录即可直接提问。具体问题先讲概念和例子，不必先完成诊断。需要系统学习时，可在同一对话继续做自测、制订计划和复习。教练结合当前对话和学习档案回答，把追问作为待验证的线索，依据实际作答判断掌握度。原始对话不会自动存入学习档案。
@@ -233,6 +245,7 @@ try {
 | `workspaces\student\learning.sqlite3` | 演示 `student` 账户的学习工作区。成绩详情、评价和每条学习记忆内容分别由 Windows DPAPI 结合学生账户盐保护，轮次编号、记忆时间等索引未加密；旧版 500 字学习记忆首次打开时迁移为一条「笔记」（旧记录保留但不再读取）；AI 自动记录的记忆（来源「模型记忆」）与作业点评自动薄弱点（来源「作业点评」）也保存在此。重建账户数据库或更换 Windows 用户可能导致内容无法读取。 |
 | `workspaces\student\study-coach\` | 演示 `student` 的学习教练学习档案。`profile.md`、`plan\plan.md` 和 `reports\<YYYY-Www>.md` 需要确认写入，`progress\progress.json` 和 `mistakes\mistakes.csv` 自动更新。导出文件保存在 `reports\` 和 `progress\`。档案不保存聊天记录，不参与学习记忆注入。 |
 | `student-reminders.json` | 演示 `student` 的学习提醒开关和每日、每周已读日期，不含档案内容。 |
+| `suggestion-settings.json` | 智能输入建议开关（`Enabled`，默认开启），不含任何对话内容；关闭后功能完全停用。 |
 | `deliveries\` | 演示账户的练习生成交付文件。每次成功生成写入 `.md`、`.docx` 和分页 `.png`；不会自动清理，可手动删除。 |
 | `profiles\<profile>\` | 每个注册学生账户的独立数据目录，`<profile>` 为账户盐的 SHA-256 前 32 位十六进制。内含 `secret.dpapi`、`workspaces\student\learning.sqlite3`、`workspaces\student\study-coach\`、`student-reminders.json` 与 `deliveries\`，结构和使用方式同上。演示账户不使用此目录。 |
 | `sharing\` | 共享平台本机资源：`resources\<id>.bin` 保存文件字节，`resources\<id>.json` 保存 v=1 元数据（不含令牌、密钥或本机绝对路径），`tmp\<uploadId>\part-<index>` 保存未完成上传的分片。已发布资源重启后保留；启动时校验并清理损坏文件和未完成分片，可整体删除。 |
@@ -249,12 +262,14 @@ try {
 - **会话与任务列表**仅保留在本次运行的内存中。学生工作区按上文单独保存并使用学习数据，不保存完整聊天记录、原始输入字段或思考过程。作业点评和错题可能引用题干及作答。复制到系统剪贴板的内容由用户自行管理。
 - **学习教练**：提交学习教练回答时，会随请求发送固定的「学习方法论 Skill」正文、学习档案更新规则，以及当前学习档案的快照（画像、周计划、进度、错题本，注入时各有字符上限并按需截断；周报只列周次）；教练请求不携带学习记忆。回答中用于写入档案的 `FINEDU_STUDY:{…}` 隐藏指令由后端剥离，不会出现在正文、复制内容或导出文件中；档案保存在本机，不写入会话记录或日志。学习档案随每次教练请求发送给 DeepSeek，请勿在其中填写个人信息或密钥。
 - **学习记忆**只保存在本机学习工作区，不接入外部 MCP，也不跨工作区共享，不会单独联网上传，也不写入日志、会话记录或交付文件。练习生成会把按规则选出的记忆条目（最多 20 条，总长 ≤4000 字符）连同最近评价摘要（最近评价前 800 字）与有错题轮次的知识点随生成请求发送给 DeepSeek；作业点评和备课设计不携带学习记忆，自动记录的薄弱点只写回本机记忆库。AI 自动记忆由模型在练习生成回答中决定，后端只把剥离隐藏记忆标记后的正文呈现给用户，标记原文不会进入答案、复制内容或交付文件。
+- **智能输入建议**随主回答的同一次生成请求产生，不额外发起模型请求，也不启动子代理。模型在回答末尾输出的 `FINEDU_SUGGESTION:{…}` 标记由后端剥离，只有校验通过的纯文本建议会通过任务的可选字段返回；标记不会进入回答、复制内容、导出文件、学习档案或历史上下文，也不会触发档案写入或工具调用。建议只保存在本次运行的内存中，不写入磁盘。
 
 ### 使用限制
 
 | 项目 | 当前行为 |
 | --- | --- |
 | 单次输入 | 最多 8,000 个字符，不能只包含空白 |
+| 智能输入建议 | 输入框为空、当前对话有已完成的回答且不在审批时才显示；单条纯文本，提示词要求 15–60 个中文字符，后端只接受 1–60 字符且不含结构化符号、内部指令与敏感词的建议；界面过长时截断并保留「Tab 填入」键帽；状态仅保存在本次运行内存，新建任务、切换账户或退出后不保留；关闭设置后完全停用 |
 | 追问历史 | 备课讨论与学习教练均使用多轮历史：最近最多 24 条消息，单条最多 8,000 字符，历史合计最多 20,000 字符；后端校验历史加本次输入不超过 28,000 字符 |
 | 并行与排队 | 每个后端实例最多同时执行 3 个主任务，另可排队 12 个。所有任务共享 8 个模型生成请求名额。每轮共享 30 分钟生成时限，不含主任务排队时间 |
 | 记录保留 | 侧栏最多 100 条对话或任务。后端定期清理已结束的任务，最多保留 100 条，约 30 分钟后过期 |
@@ -298,6 +313,7 @@ try {
 | 学习教练会记录个人信息吗 | 学习档案保存在本机，并随每次教练请求发送给 DeepSeek；请不要在对话、题目、作答或档案中填写姓名、学校、联系方式、密钥等个人信息。提示词要求教练不写入这类信息，但 AI 生成内容仍需核对。 |
 | 学习教练写得不对，或档案写乱了怎么办 | 学习档案属于 AI 生成内容，请核对后采用。可在教练对话里指出问题并让它重写对应内容（如「重新生成周计划并写入」）；也可先备份 `study-coach\` 目录。本轮没有档案重置或历史版本按钮。 |
 | 学习教练的评分会计入「最近状态」吗 | 不会。学习教练不评分，也不写入成绩、评价或错题记录；「最近状态」的成绩与学习记忆只来自作业点评和答疑/练习。 |
+| 智能输入建议没有出现，或想关掉 | 建议只在输入框为空、当前对话有已完成的回答且不在审批时显示；生成中、任务取消或失败、已有草稿时不会显示，没有有效建议时显示原有 placeholder。按 `Esc` 可关闭本轮；想彻底停用请在「设置 → 智能输入建议」关闭。 |
 
 ## 开发与测试
 
@@ -321,6 +337,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\ui_login.ps1
 # 登录/注册切换 + 学生工作区/学习记忆 + 学习教练与学习档案 UIA 冒烟（先验证同窗口登录与注册切换、注册表单校验、注册后登录与账户隔离；无夹具首启：记忆空态无手动入口、教练欢迎区/示例/提示词回填 → 写入夹具后：教练欢迎区、主窗口内学习档案视图六页签、周报内嵌预览/导出 Word、记忆查看/删除 → 重启保留与错题切换），并重截 images/FinEdu-student.png、images/FinEdu-workspace.png、images/FinEdu-coach.png、images/FinEdu-archive.png
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\ui_login.ps1 -StudyPreview
 
+# 智能输入建议 UIA 冒烟与截图（先关闭 FinEdu；使用 tests/suggestion_mock.py 模拟后端与假密钥，不联网、不读取真实密钥，也不覆盖 images/ 预览图；-EvidenceDir 另存 6 张截图）
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\ui_suggestion.ps1 -EvidenceDir <目录>
+
 # 共享平台回归（路由契约、本机持久化与真实后端进程重启；使用隔离临时账户目录，不写真实用户数据）
 .\.venv\Scripts\python.exe -m unittest tests.test_sharing tests.test_sharing_persistence tests.test_sharing_restart -v
 
@@ -330,7 +349,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tests\ui_login.ps1 -StudyP
 .\Start.cmd
 ```
 
-Python 离线测试共 135 项（service 24、framing 5、metadata 5、auth 19、workspace 6、memory 18、study 23、parallel_workflow 4、sharing 11、sharing_persistence 16、sharing_restart 4），覆盖账户注册、迁移与实时查库、学习教练审批、账户与档案隔离、任务调度、模型参数和并行委派，以及共享平台的注册学生身份映射、分片上传、本机持久化与重启恢复等。另用 `dotnet run --project tests\StudyChecks\StudyChecks.csproj -c Release` 检查学习提醒、跨年周次和 Office 格式；在命令末尾追加 `-- <UI证据目录>` 可校验桌面导出的测试夹具。它们不代替 WPF 界面检查或真实模型联机验收。应用依赖单个后端进程内的会话、目录和队列状态，请勿改用多个 Uvicorn worker。
+Python 离线测试共 171 项（service 24、framing 5、metadata 5、auth 19、workspace 6、memory 18、memory_corruption 5、study 23、suggestion 23、parallel_workflow 4、sharing 11、sharing_persistence 18、sharing_restart 4、sharing_runtime_links 6），覆盖账户注册、迁移与实时查库、学习教练审批、账户与档案隔离、任务调度、模型参数和并行委派、共享平台的注册学生身份映射、分片上传、本机持久化与重启恢复，以及智能输入建议的标记解析、剥离、校验与降级。另用 `dotnet run --project tests\StudyChecks\StudyChecks.csproj -c Release` 检查学习提醒、跨年周次和 Office 格式；在命令末尾追加 `-- <UI证据目录>` 可校验桌面导出的测试夹具。它们不代替 WPF 界面检查或真实模型联机验收。应用依赖单个后端进程内的会话、目录和队列状态，请勿改用多个 Uvicorn worker。
 
 ### 源码导航
 
@@ -348,6 +367,7 @@ Python 离线测试共 135 项（service 24、framing 5、metadata 5、auth 19�
 | [学习教练与学习档案后端](backend/study.py) · [学习方法论 Skill](backend/skills/study-coach/SKILL.md) · [学习档案视图](desktop/StudyArchiveView.xaml) · [学习档案视图逻辑](desktop/StudyArchiveView.xaml.cs) | 七步学习闭环 Skill 的加载与提示词构建、`FINEDU_STUDY:` 隐藏指令剥离/六种档案 op 校验与写入、`/study/archive` 读取；主窗口内学习档案视图只读查看、内嵌周报预览与导出 Word、打开档案文件夹 |
 | [预览截图](images/) | README 展示用界面截图：主界面、多轮对话、会话菜单、思考滑块、登录页、注册页、学生工作区、最近状态与学习记忆、学习教练、学习档案 | UI 改动后用 `tests/ui_login.ps1` 重截同名文件（`-StudyPreview` / `-UpdatePreviews`）；目录名保持 `images/` |
 | [学习教练测试](tests/test_study.py) · [学习记忆测试](tests/test_memory.py) · [学习工作区测试](tests/test_workspace.py) | 学习教练/学习档案 23 项、内嵌 MCP 学习记忆 18 项、学习工作区 6 项离线回归测试 |
+| [建议协议](backend/suggestion.py) · [建议文本与设置](desktop/SuggestionText.cs) | 智能输入建议：`FINEDU_SUGGESTION:` 标记的校验与剥离、任务视图的可选 `suggestion` 字段；输入框内 Ghost Text 与「Tab 填入」键帽、截断与设置持久化；测试见 `tests/test_suggestion.py` 与 `tests/ui_suggestion.ps1` |
 | [账户](backend/accounts.py) · [密钥存储](backend/vault.py) · [测试](tests/) | 本地账户注册与认证、按 profile 封装密钥并隔离数据、DPAPI 与回归测试 |
 
 ### 程序元数据
