@@ -18,6 +18,7 @@ from .accounts import (DEMO_ACCOUNTS, AccountStore, AlreadyRegistered, Auth, Inv
                        Locked, RegistrationError, Unavailable, derive_secret_entropy, parse_password)
 from .agent import MAX_GENERATION_REQUESTS, AgentError, Generation, Model, Scheduler, list_models
 from .memory import KIND_LABELS, KINDS, MemoryClient, MemoryFailure, MemoryMCPServer, StorageFailure
+from .sharing import SharingService, add_sharing_routes
 from .study import StudyError, apply_study_ops, read_archive
 from .vault import Vault, dpapi, valid_key
 from .workspace import STORAGE_ERRORS, Workspace
@@ -75,6 +76,7 @@ def create_app(token: str, vault: Vault, transport=None,
     if not token:
         raise ValueError('Session token required')
     auth = Auth(accounts or AccountStore())
+    sharing = SharingService(auth.store.path.parent / 'sharing')
     account_lock = asyncio.Lock()
     credential_lock = asyncio.Lock()
     catalog_lock = asyncio.Lock()
@@ -84,6 +86,8 @@ def create_app(token: str, vault: Vault, transport=None,
         while True:
             await asyncio.sleep(60)
             scheduler.prune()
+            async with sharing.lock:
+                sharing.cleanup()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -91,6 +95,7 @@ def create_app(token: str, vault: Vault, transport=None,
         with ThreadPoolExecutor(max_workers=1, thread_name_prefix='vault') as pool:
             # The DeepSeek key stays sealed until a login supplies the password-derived entropy.
             await asyncio.get_running_loop().run_in_executor(pool, auth.load)
+            await asyncio.get_running_loop().run_in_executor(pool, sharing.load)
             async with httpx.AsyncClient(transport=transport, trust_env=False,
                                          timeout=httpx.Timeout(10, read=1800),
                                          limits=httpx.Limits(max_connections=MAX_GENERATION_REQUESTS + 1)) as client:
@@ -139,6 +144,8 @@ def create_app(token: str, vault: Vault, transport=None,
 
     def bearer(request: Request) -> bytes:
         return request.headers.get('X-FinEdu-Auth', '').encode('utf-8')
+
+    add_sharing_routes(api, auth, bearer, sharing)
 
     @api.get('/auth/state')
     async def auth_state(request: Request):
@@ -264,6 +271,7 @@ def create_app(token: str, vault: Vault, transport=None,
 
     @api.delete('/auth/logout')
     async def logout(request: Request):
+        await sharing.revoke_session(bearer(request))
         async with account_lock, credential_lock:
             auth.logout(bearer(request))
             await prune_contexts()

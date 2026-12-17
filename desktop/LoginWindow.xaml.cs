@@ -17,6 +17,7 @@ public partial class LoginWindow : Window
     private string loginName = "";
     internal Status? SignedInStatus { get; private set; }
     private static readonly Regex UsernamePattern = new("^[\\p{L}\\p{N}_-]{1,32}$", RegexOptions.CultureInvariant);
+    internal bool LogoutRequested { get; private set; }
 
     internal LoginWindow(Backend service, CancellationToken lifetime, MainWindow? owner = null, string? current = null)
     {
@@ -36,6 +37,11 @@ public partial class LoginWindow : Window
             Owner = owner;
             ShowInTaskbar = false;
             WindowStartupLocation = WindowStartupLocation.CenterOwner;
+            if (current != null)
+            {
+                Headline.Text = "切换账户";
+                LogoutButton.Visibility = Visibility.Visible;
+            }
         }
         UpdateRegistrationUi();
         var area = SystemParameters.WorkArea;
@@ -140,6 +146,12 @@ public partial class LoginWindow : Window
         if (!IsEnabled) e.Cancel = true;
         else { Password.Clear(); ConfirmPassword.Clear(); }
         base.OnClosing(e);
+    }
+
+    private void Logout(object sender, RoutedEventArgs e)
+    {
+        LogoutRequested = true;
+        DialogResult = false;
     }
 
     private async void Submit(object sender, RoutedEventArgs e)

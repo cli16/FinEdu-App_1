@@ -58,7 +58,11 @@ function Wait-For([scriptblock]$check, $message) {
 
 function Get-Root {
     $filter = [PropertyCondition]::new([AutomationElement]::ProcessIdProperty, $app.Id)
-    $windows = [AutomationElement]::RootElement.FindAll([TreeScope]::Children, $filter)
+    # Input-method status windows (for example Sogou's SoPY_Status pane) can share the app PID
+    # and appear as top-level UIA elements. Only real titled windows identify the app window.
+    $windows = @([AutomationElement]::RootElement.FindAll([TreeScope]::Children, $filter) | Where-Object {
+        $_.Current.ControlType -eq [ControlType]::Window -and $_.Current.Name
+    })
     if ($windows.Count -eq 1) { return $windows[0] }
 }
 
@@ -659,6 +663,42 @@ try {
     Click CancelButton
     $null = Wait-For { (Find-Control Account).Current.IsEnabled -and !(Find-Control CancelButton) } 'cancel switch'
     if ((Find-Control Account).Current.Name -ne '已登录：teacher') { throw 'Canceled switch changed session.' }
+
+    # Logout from the switch dialog cancels work, clears the key state and reopens the login dialog.
+    Click Account
+    $null = Wait-For { (Is-Shown LogoutButton) -and (Is-Shown CancelButton) -and (Is-Shown Password) } 'switch dialog with logout'
+    Click LogoutButton
+    $null = Wait-For {
+        (Is-Shown Password) -and (Find-Control LoginButton).Current.IsEnabled -and
+            (Find-Control CancelButton).Current.IsEnabled -and !(Is-Shown LogoutButton) -and
+            (Find-VisibleText '账户登录')
+    } 'relogin after logout'
+    Click CancelButton
+    $null = Wait-For {
+        (Find-Control Account).Current.IsEnabled -and (Find-Control Account).Current.Name -eq '未登录' -and
+            !(Is-Shown Password)
+    } 'logged out after cancel'
+    $visibleModes = @($root.FindAll([TreeScope]::Descendants,
+        [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::RadioButton)) | Where-Object {
+            $_.Current.BoundingRectangle.Width -gt 0
+        })
+    if ($visibleModes.Count -ne 0) { throw "Mode buttons still visible after logout: $($visibleModes.Count)." }
+    if ((Find-Control Run).Current.IsEnabled -or (Find-Control Prompt).Current.IsEnabled) { throw 'Composer still enabled after logout.' }
+    if (!(Find-VisibleText '尚未登录，请点击左下角账户重新登录。')) { throw 'Signed-out hint missing.' }
+    Click Account
+    $null = Wait-For { (Is-Shown Password) -and (Is-Shown LoginButton) } 'reopen login after logout'
+    Sign-In teacher teacher
+    $null = Wait-For {
+        (Find-Control Account).Current.IsEnabled -and (Find-Control Account).Current.Name -eq '已登录：teacher' -and
+            (Is-Shown TutorMode) -and (Find-Control Prompt).Current.IsEnabled
+    } 'teacher session after relogin'
+    Start-Sleep -Milliseconds 250
+    $teacherAgainModes = Assert-Modes @('备课讨论','备课设计','练习生成','作业点评')
+    if (!$teacherAgainModes[0].GetCurrentPattern([SelectionItemPattern]::Pattern).Current.IsSelected -or
+        (Find-Control Prompt).GetCurrentPattern([ValuePattern]::Pattern).Current.Value) {
+        throw 'Relogin did not restore the tutor composer.'
+    }
+
     Click Account
     $null = Wait-For { Find-Control Password } 'switch login'
     Sign-In student student
