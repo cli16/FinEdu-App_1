@@ -23,7 +23,8 @@ SESSION = {'X-FinEdu-Session': 'test-session'}
 PROMPT = {'mode': 'quiz', 'prompt': '生成一道小学算术题', 'model': 'test-text-model', 'effort': 'none'}
 SYSTEM_SUFFIX = '优先用清晰的中文 Markdown（小标题、列表、表格、代码块）作答，数学公式使用 LaTeX（行内用 $...$，独立公式用 $$...$$）。对不确定的信息明确说明。'
 MULTI_TURN_NOTE = '这是多轮对话：请结合上文回答当前问题，不要重复已经讲过的内容。'
-TUTOR_SYSTEM = ('你是耐心的学科导师。先提炼关键概念，再用例子分步解释，指出易错点，最后给一个自测问题。'
+TUTOR_SYSTEM = ('你是教师的备课讨论伙伴。围绕教师当前的问题，结合学段、学情和教学目标，'
+                '给出可操作的课堂建议，说明不同教法的取舍。必要时追问关键信息，未要求时不必展开成整份教案。'
                 + SYSTEM_SUFFIX + MULTI_TURN_NOTE)
 QUIZ_SYSTEM = ('你是命题老师。按指定学段和难度出题，先给全部题目，随后单独列出参考答案、解析和对应知识点。'
                + SYSTEM_SUFFIX)

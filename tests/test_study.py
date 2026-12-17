@@ -269,6 +269,8 @@ class StudyStoreTests(unittest.TestCase):
             self.assertIn('## 学习方法论 Skill（study-coach）', prompt)
             self.assertIn('名称：study-coach', prompt)
             self.assertIn('## 七步流程', prompt)
+            self.assertIn('直接答疑优先', prompt)
+            self.assertIn('不因提问次数调整掌握度', prompt)
             self.assertIn('隐藏的学习档案协议', prompt)
             self.assertIn('FINEDU_STUDY: {"op": "..."}', prompt)
             self.assertIn('## 当前学习档案（读取自工作区文件）', prompt)
@@ -388,7 +390,7 @@ class StudyApiTests(unittest.IsolatedAsyncioTestCase):
         if answer is not None:
             self.answers.append(answer)
         response = await self.client.post('/jobs', json=dict(
-            mode=mode, prompt=prompt, model='mock', effort='none', **extra))
+            mode=mode, prompt=prompt, model='mock', effort='none', confirmSend=mode == 'coach', **extra))
         self.assertEqual(response.status_code, 202, response.text)
         path = '/jobs/' + response.json()['id']
         for _ in range(250):
@@ -415,14 +417,17 @@ class StudyApiTests(unittest.IsolatedAsyncioTestCase):
             job = await self.run_job(mode, prompt='继续', answer='回答', history=history)
             self.assertEqual(job['answer'], '回答')
             messages = self.calls[-1]['messages']
+            if mode == 'tutor':
+                self.assertIn('耐心的学科导师', messages[0]['content'])
+                self.assertNotIn('备课讨论伙伴', messages[0]['content'])
             self.assertEqual([message['content'] for message in messages[1:]],
                              ['上一轮内容', '上一轮回答', '继续'])
 
     async def test_workflow_sequential_read_only_and_bounded(self):
         await self.login('student')
         self.answers.extend([
-            'FINEDU_DELEGATE: [{"role":"diagnose","task":"检查易错点"},{"role":"plan","task":"安排十分钟"},'
-            '{"role":"practice","task":"给两道题"}]',
+            'FINEDU_DELEGATE: [{"role":"diagnose","task":"检查易错点"},{"role":"plan","task":"安排十分钟","dependsOn":[1]},'
+            '{"role":"practice","task":"给两道题","dependsOn":[1,2]}]',
             '先验证分配律 sk-unit-test-only\nFINEDU_STUDY: {"op":"profile","markdown":"不能写"}\n'
             'FINEDU_MEMORY: {"kind":"goal","content":"不记忆"}\nFINEDU_GRADE: {}',
             '练习十分钟' + '。' * 1500, '先做两题',
@@ -450,6 +455,8 @@ class StudyApiTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(job['steps'][i]['task'], messages[-1]['content'])
             for prior in job['steps'][1:i]:
                 self.assertIn(prior['result'], messages[-1]['content'])
+        self.assertEqual((await self.client.get('/study/archive')).json()['plan'], '')
+        self.assertEqual((await self.client.post(f"/jobs/{job['id']}/archive/approve")).status_code, 200)
         archive = (await self.client.get('/study/archive')).json()
         self.assertEqual((archive['profile'], archive['plan'].strip()), ('', '确认后的计划'))
         self.assertEqual((await self.client.get('/workspace/memories')).json()['total'], 0)
@@ -461,7 +468,7 @@ class StudyApiTests(unittest.IsolatedAsyncioTestCase):
     async def test_workflow_validation_and_owner(self):
         await self.login('student')
         data = dict(prompt='测试', model='mock', effort='none')
-        for mode, roles in [('coach', ['plan']), ('quiz', True), ('lesson', True), ('review', True)]:
+        for mode, roles in [('coach', ['plan']), ('quiz', True), ('lesson', 'true'), ('review', True)]:
             response = await self.client.post('/jobs', json=dict(data, mode=mode, workflow=roles))
             self.assertEqual(response.status_code, 422)
         self.assertEqual(self.calls, [])
@@ -478,7 +485,45 @@ class StudyApiTests(unittest.IsolatedAsyncioTestCase):
         tutor = await self.run_job('tutor', workflow=True)
         self.assertEqual(tutor['answer'], '汇总')
         self.assertEqual(tutor['steps'][1]['task'], '设计一道题')
+        for call in (self.calls[-3], self.calls[-1]):
+            self.assertIn('教师的备课讨论伙伴', call['messages'][0]['content'])
         self.assertNotIn('当前学习档案', str(self.calls[1:]))
+
+    async def test_teacher_lesson_workflow_is_one_shot_and_owner_only(self):
+        await self.login('teacher')
+        data = dict(mode='lesson', prompt='高一概率，45 分钟', model='mock', effort='none', workflow=True)
+        response = await self.client.post('/jobs', json=dict(data, history=[{'role': 'user', 'content': '旧课'}]))
+        self.assertEqual(response.status_code, 422)
+        self.assertEqual(self.calls, [])
+        self.answers.extend([
+            'FINEDU_DELEGATE: [{"role":"活动","task":"设计导入"},{"role":"评价","task":"设计出口题"},'
+            '{"role":"复核","task":"核对目标","dependsOn":[1,2]}]',
+            '抽签活动', '出口题', '目标一致', '完整教案\nFINEDU_STUDY: {}\nFINEDU_MEMORY: {}'])
+        job = await self.run_job('lesson', prompt=data['prompt'], workflow=True)
+        self.assertEqual(job['answer'], '完整教案')
+        self.assertEqual([s['role'] for s in job['steps']], ['main', '活动', '评价', '复核', 'summary'])
+        self.assertEqual(job['steps'][3]['dependsOn'], [1, 2])
+        self.assertEqual(len(self.calls), 5)
+        for call in self.calls:
+            system, user = call['messages']
+            self.assertIn(data['prompt'], user['content'])
+            self.assertNotIn('这是多轮对话', system['content'])
+            self.assertNotIn('当前学习档案', system['content'])
+            self.assertNotIn('学习记忆规则', system['content'])
+        self.assertIn('课程设计师', system['content'])
+        self.assertIn('教师备课要求', user['content'])
+        self.assertIn('目标一致', user['content'])
+        direct = await self.run_job('lesson', workflow=True, answer='简案')
+        self.assertEqual([s['role'] for s in direct['steps']], ['main'])
+        plain = await self.run_job('lesson', answer='普通教案')
+        self.assertNotIn('steps', plain)
+        self.assertEqual(len(self.calls), 7)
+        await self.login('student')
+        self.assertEqual((await self.client.post('/jobs', json=data)).status_code, 403)
+        self.assertEqual(len(self.calls), 7)
+        path = '/jobs/' + job['id']
+        self.assertEqual((await self.client.get(path)).status_code, 404)
+        self.assertEqual((await self.client.delete(path)).status_code, 404)
 
     async def test_eight_dynamic_agents_preserve_same_role_results(self):
         await self.login('student')
@@ -505,7 +550,7 @@ class StudyApiTests(unittest.IsolatedAsyncioTestCase):
         self.answers.append('FINEDU_DELEGATE: ' + json.dumps(
             [dict(role='核对', task=f'任务{i}') for i in range(9)]))
         response = await self.client.post('/jobs', json=dict(mode='coach', prompt='测试', model='mock',
-                                                            effort='none', workflow=True))
+                                                            effort='none', workflow=True, confirmSend=True))
         path = '/jobs/' + response.json()['id']
         async with asyncio.timeout(5):
             while (job := (await self.client.get(path)).json())['state'] in ('queued', 'running'):
@@ -526,10 +571,10 @@ class StudyApiTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_workflow_failure_stops_following_calls(self):
         await self.login('student')
-        self.answers.extend(['FINEDU_DELEGATE: [{"role":"plan","task":"制定计划"},{"role":"diagnose","task":"校验"}]',
+        self.answers.extend(['FINEDU_DELEGATE: [{"role":"plan","task":"制定计划"},{"role":"diagnose","task":"校验","dependsOn":[1]}]',
                              '建议', 'FINEDU_STUDY: {"op":"profile","markdown":"不能写"}'])
         response = await self.client.post('/jobs', json=dict(mode='coach', prompt='测试', model='mock',
-                                          effort='none', workflow=True))
+                                          effort='none', workflow=True, confirmSend=True))
         path = '/jobs/' + response.json()['id']
         async with asyncio.timeout(5):
             while (job := (await self.client.get(path)).json())['state'] in ('queued', 'running'):
@@ -573,6 +618,28 @@ class StudyApiTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([s.state for s in expired.steps], ['completed', 'failed', 'skipped'])
             self.assertIn('超时', expired.error)
 
+    async def test_coach_consent_and_approval_boundaries(self):
+        await self.login('student')
+        data = dict(mode='coach', prompt='周复盘', model='mock', effort='none')
+        self.assertEqual((await self.client.post('/jobs', json=data)).status_code, 409)
+        self.assertEqual((await self.client.post('/jobs', json=dict(data, confirmSend='true'))).status_code, 422)
+        self.assertFalse(self.calls)
+        answer = '请确认\nFINEDU_STUDY: {"op":"report","week":"2026-W51","markdown":"草案"}'
+        job = await self.run_job('coach', answer=answer)
+        path = f"/jobs/{job['id']}/archive/"
+        self.assertEqual(job['drafts'], [dict(kind='report', week='2026-W51', text='草案')])
+        await self.login('teacher')
+        self.assertEqual((await self.client.post(path + 'approve')).status_code, 403)
+        await self.login('student')
+        self.assertEqual((await self.client.post(path + 'reject')).status_code, 200)
+        self.assertEqual((await self.client.post(path + 'approve')).status_code, 409)
+        self.assertEqual((await self.client.get('/study/archive')).json()['reports'], [])
+        job = await self.run_job('coach', answer=answer)
+        path = f"/jobs/{job['id']}/archive/approve"
+        results = await asyncio.gather(self.client.post(path), self.client.post(path))
+        self.assertEqual(sorted(r.status_code for r in results), [200, 409])
+        self.assertEqual((await self.client.get('/study/archive')).json()['reports'][0]['markdown'].strip(), '草案')
+
     async def test_coach_job_updates_archive_and_strips_markers(self):
         await self.login('student')
         marker = 'FINEDU_STUDY:'
@@ -598,6 +665,10 @@ class StudyApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('## 当前学习档案（读取自工作区文件）', system)
         self.assertIn('这是多轮对话', system)
         self.assertNotIn('学习记忆规则', system)
+        before = (await self.client.get('/study/archive')).json()
+        self.assertEqual((before['profile'], before['plan']), ('', ''))
+        self.assertEqual(len(before['mistakes']), 1)
+        self.assertEqual((await self.client.post(f"/jobs/{job['id']}/archive/approve")).status_code, 200)
         archive = (await self.client.get('/study/archive')).json()
         self.assertEqual(archive['profile'], '# 学习画像\n\n目标：期末 90 分\n')
         self.assertEqual(archive['plan'], '# 第 1 周计划\n\n- 12-17：分配律 3 题\n')
@@ -677,7 +748,7 @@ class StudyApiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((archive['profile'], archive['plan'], archive['mistakes']), ('', '', []))
         # A failing archive write is swallowed: the answer and job state stay intact.
         answer = '正文。\n' + marker + json.dumps({'op': 'profile', 'markdown': '# 画像'}, ensure_ascii=False)
-        with patch.object(agent_module, 'apply_study_ops', side_effect=OSError('disk gone')):
+        with patch.object(agent_module, 'stage_study_ops', side_effect=OSError('disk gone')):
             job = await self.run_job('coach', prompt='【目标诊断】', answer=answer)
         self.assertEqual((job['state'], job['answer']), ('completed', '正文。'))
         # A broken coach prompt builder degrades to the base coach role without failing the job.

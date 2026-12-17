@@ -1,6 +1,6 @@
 ﻿# Run in Windows PowerShell after a Release build, with other FinEdu instances closed.
 using namespace System.Windows.Automation
-param([switch]$UpdatePreviews, [switch]$StudyPreview, [string]$EvidenceDir)
+param([switch]$UpdatePreviews, [switch]$StudyPreview, [string]$EvidenceDir, [switch]$ApprovalPreview, [switch]$SharingPreview)
 
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
@@ -23,6 +23,21 @@ function Start-TestApp {
     $info.WorkingDirectory = $repo
     $info.EnvironmentVariables['LOCALAPPDATA'] = $data.FullName
     $info.EnvironmentVariables.Remove('FINEDU_DEEPSEEK_KEY')
+    if ($ApprovalPreview -or $SharingPreview) {
+        # Start the actual Release client against a test-only backend entry point in a private tree.
+        $sandbox = $data.FullName
+        $null = New-Item -ItemType Directory -Path "$sandbox\backend","$sandbox\.venv\Scripts"
+        Copy-Item (Split-Path $exe) "$sandbox\bin" -Recurse
+        Copy-Item "$repo\.venv\Scripts\python.exe" "$sandbox\.venv\Scripts"
+        Copy-Item "$repo\.venv\pyvenv.cfg" "$sandbox\.venv"
+        Copy-Item "$repo\backend\__init__.py" "$sandbox\backend"
+        Copy-Item "$repo\tests\approval_mock.py" "$sandbox\backend\__main__.py"
+        $info.FileName = "$sandbox\bin\FinEduApp.exe"
+        $info.WorkingDirectory = $sandbox
+        $info.EnvironmentVariables['FINEDU_TEST_ROOT'] = $repo
+        if ($SharingPreview) { $info.EnvironmentVariables['FINEDU_TEST_SHARING'] = '1' }
+        else { $info.EnvironmentVariables['FINEDU_DEEPSEEK_KEY'] = 'sk-unit-test-only' }
+    }
     [Diagnostics.Process]::Start($info)
 }
 
@@ -52,6 +67,27 @@ function Find-Control($id) {
 
 function Click($id) {
     (Find-Control $id).GetCurrentPattern([InvokePattern]::Pattern).Invoke()
+}
+
+function Find-MenuItem($id) {
+    $filter = [PropertyCondition]::new([AutomationElement]::ProcessIdProperty, $app.Id)
+    $condition = [PropertyCondition]::new([AutomationElement]::AutomationIdProperty, $id)
+    foreach ($window in [AutomationElement]::RootElement.FindAll([TreeScope]::Children, $filter)) {
+        $item = $window.FindFirst([TreeScope]::Descendants, $condition)
+        if ($item -and !$item.Current.IsOffscreen) { return $item }
+    }
+}
+
+function Enable-Delegation {
+    Click ModelPill
+    $switch = Wait-For { Find-MenuItem AutoDelegate } 'model menu delegation switch'
+    $toggle = $switch.GetCurrentPattern([TogglePattern]::Pattern)
+    if ($toggle.Current.ToggleState -ne [ToggleState]::Off) { throw 'Delegation was not off by default.' }
+    $toggle.Toggle()
+    $null = Wait-For { $toggle.Current.ToggleState -eq [ToggleState]::On -and
+        (Find-MenuItem WorkflowCost).Current.Name -like '*8 个子代理*10 次请求*' } 'workflow request count'
+    Click ModelPill
+    $null = Wait-For { (Is-Shown PillWorkflow) -and !(Is-Shown WorkflowClose) } 'workflow enabled without sidebar'
 }
 
 function Click-Mouse($id) {
@@ -364,14 +400,152 @@ function Assert-ReportDocx([string]$path) {
     return @{ Entries = $names; Length = (Get-Item -LiteralPath $path).Length }
 }
 
+function Test-Sharing {
+    Sign-In teacher teacher
+    $root = Wait-For { $w = Get-Root; if ($w.Current.Name -like '*教育工作台*') { $w } } 'teacher window'
+    Click SharingButton
+    $null = Wait-For { (Is-Shown Download_lesson) -and (Is-Shown Withdraw_lesson) } 'teacher resources'
+    if ((Is-Shown Withdraw_notes) -or (Is-Shown Prompt)) { throw 'Wrong teacher actions or layered views.' }
+    Save-Evidence 'sharing-teacher.png'
+    Click ShareNew
+    $null = Wait-For { Is-Shown SharePick } 'inline upload'
+    Click SharePublish
+    $null = Wait-For { (Find-Control SharingStatus).Current.Name -like '*请选择文件*' } 'missing file validation'
+    Save-Evidence 'sharing-publish.png'
+    Click ShareCancel
+    (Find-Control ShareMine).GetCurrentPattern([TogglePattern]::Pattern).Toggle()
+    $null = Wait-For { (Is-Shown Download_lesson) -and !(Is-Shown Download_notes) } 'teacher only'
+    Click Account
+    $null = Wait-For { Find-Control Password } 'switch user'
+    Sign-In student student
+    $null = Wait-For { (Find-Control Account).Current.Name -eq '已登录：student' } 'student'
+    Click SharingButton
+    $null = Wait-For { (Is-Shown Download_lesson) -and (Is-Shown Withdraw_notes) } 'student resources'
+    if (Is-Shown Withdraw_lesson) { throw 'Wrong student actions.' }
+    Save-Evidence 'sharing-student.png'
+    (Find-Control ShareSkills).GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
+    $null = Wait-For { (Is-Shown Download_recall) -and !(Is-Shown Download_lesson) } 'skills only'
+    (Find-Control ShareAll).GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
+    $null = Wait-For { Is-Shown Download_notes } 'all resources'
+    $search = (Find-Control ShareQuery).GetCurrentPattern([ValuePattern]::Pattern)
+    $search.SetValue('主动回忆')
+    Click ShareSearch
+    $null = Wait-For { (Is-Shown Download_recall) -and !(Is-Shown Download_notes) } 'search'
+    $search.SetValue('')
+    Click ShareRefresh
+    $null = Wait-For { Is-Shown Withdraw_notes } 'refreshed'
+    Click Withdraw_notes
+    $null = Wait-For { Is-Shown ConfirmWithdraw } 'inline removal confirmation'
+    Click ConfirmWithdraw
+    $null = Wait-For { (Find-Control SharingStatus).Current.Name -like '已撤回*' -and !(Is-Shown Download_notes) } 'removed own resource'
+    Click SharingBack
+    $null = Wait-For { (Is-Shown Prompt) -and !(Is-Shown ShareQuery) } 'return to chat'
+    $null = $app.CloseMainWindow()
+    Assert-Exit
+    'Sharing UI smoke passed.'
+}
+
+function Test-Approval {
+    Sign-In student student
+    $root = Wait-For { $w = Get-Root; if ($w.Current.Name -like '*教育工作台*') { $w } } 'main window'
+    $modes = Assert-Modes @('学习教练','练习生成','作业点评')
+    $modes[0].GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
+    $prompt = (Find-Control Prompt).GetCurrentPattern([ValuePattern]::Pattern)
+    $example = '请帮我安排一周的一次函数复习计划，每天 20 分钟。'
+    $prompt.SetValue($example)
+    $null = Wait-For { (Find-Control Run).Current.IsEnabled } 'ready'
+    Click Run
+    $null = Wait-For { (Is-Shown StudyAccept) -and !(Find-Control Run).Current.IsEnabled } 'send permission'
+    Save-Evidence '01-send.png'
+    Click StudyDecline
+    $null = Wait-For { (Find-Control Run).Current.IsEnabled -and $prompt.Current.Value -eq $example } 'decline preserves input'
+    Click Run
+    $null = Wait-For { Is-Shown StudyAccept } 'second request'
+    $prompt.SetValue('修改后需要重新授权')
+    $null = Wait-For { !(Is-Shown StudyAccept) -and (Find-Control Run).Current.IsEnabled } 'edit invalidates request'
+    $file = Join-Path $data.FullName 'FinEduApp\workspaces\student\study-coach\plan\plan.md'
+    foreach ($button in 'StudyDecline','StudyAccept') {
+        $prompt.SetValue($example)
+        Click Run
+        $null = Wait-For { (Is-Shown StudyAccept) -and (Find-Control StudyAccept).Current.Name -eq '仅本次允许' } 'send card'
+        Click StudyAccept
+        $null = Wait-For { (Is-Shown DraftPreview) -and (Find-Control StudyAccept).Current.Name -eq '确认写入' } 'inline draft'
+        if (Test-Path $file) { throw 'Premature write.' }
+        if ($button -eq 'StudyDecline') {
+            Save-Evidence '02-review.png'
+            Click DeferArchive
+            $null = Wait-For { !(Is-Shown DraftPreview) -and (Is-Shown ApproveArchive) } 'deferred'
+            $prompt.SetValue('继续提问')
+            if ((Find-Control Run).Current.IsEnabled) { throw 'Deferred draft did not block follow-up.' }
+            Click NewTaskButton
+            $null = Wait-For { !(Is-Shown ApproveArchive) -and !(Is-Shown DraftPreview) } 'new chat isolation'
+            $row = (Find-Control History).FindFirst([TreeScope]::Descendants,
+                [PropertyCondition]::new([AutomationElement]::ControlTypeProperty, [ControlType]::ListItem))
+            $row.GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
+            $null = Wait-For { Is-Shown ApproveArchive } 'original chat'
+            Click ApproveArchive
+            $null = Wait-For { Is-Shown DraftPreview } 'reopened draft'
+        }
+        Click $button
+        $null = Wait-For { !(Is-Shown StudyAccept) -and (Is-Shown PermissionResult) } 'decision result'
+        if ($button -eq 'StudyAccept') {
+            if (!(Test-Path $file) -or (Find-Control PermissionResult).Current.Name -notlike '*已保存*') { throw 'Not saved.' }
+            Save-Evidence '03-saved.png'
+        } elseif (Test-Path $file) { throw 'Rejected draft was saved.' }
+    }
+    Click NewTaskButton
+    $null = Wait-For { (Find-Control PermissionLabel).Current.Name -eq '每次询问' } 'permission default'
+    Click PermissionPill
+    $null = Wait-For { Is-Shown AllowAll } 'permission menu'
+    Click-Mouse AllowAll
+    $null = Wait-For { Is-Shown ApplyPermission } 'full permission confirmation'
+    Click ApplyPermission
+    $null = Wait-For { (Find-Control PermissionLabel).Current.Name -eq '完全允许' } 'full permission'
+    Click PermissionPill
+    $null = Wait-For { Is-Shown AllowAll } 'selected access'
+    Save-Evidence '04-permissions.png'
+    Click PermissionPill
+    $prompt.SetValue($example)
+    Click Run
+    $null = Wait-For { (Find-Control PermissionResult).Current.Name -like '*已按本对话权限自动保存*' } 'automatic send and write'
+    Click NewTaskButton
+    $null = Wait-For { (Find-Control PermissionLabel).Current.Name -eq '每次询问' } 'grants do not transfer'
+    Click PermissionPill
+    $null = Wait-For { Is-Shown Custom } 'custom row'
+    Click-Mouse Custom
+    $null = Wait-For { Is-Shown AutoSend } 'custom controls'
+    (Find-Control AutoSend).GetCurrentPattern([TogglePattern]::Pattern).Toggle()
+    Save-Evidence '05-custom.png'
+    Click ApplyPermission
+    $null = Wait-For { (Find-Control PermissionLabel).Current.Name -eq '自定义' } 'send only'
+    $prompt.SetValue($example)
+    Click Run
+    $null = Wait-For { Is-Shown DraftPreview } 'send without write grant'
+    Click PermissionPill
+    $null = Wait-For { Is-Shown AllowAll } 'permission on an existing draft'
+    (Find-Control AllowAll).GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
+    $null = Wait-For { !(Is-Shown AutoSend) -and (Is-Shown ApplyPermission) } 'full confirmation'
+    Click ApplyPermission
+    $null = Wait-For { (Is-Shown DraftPreview) -and (Find-Control PermissionLabel).Current.Name -eq '完全允许' } 'no retroactive grant'
+    Click StudyDecline
+    $null = Wait-For { (Find-Control PermissionResult).Current.Name -like '*已拒绝*' } 'manual decision retained'
+    $null = $app.CloseMainWindow()
+    Assert-Exit
+    'Inline approval UI smoke passed.'
+}
+
 try {
     $app = Start-TestApp
     $root = Wait-For { $w = Get-Root; if ($w.Current.Name) { $w } } 'standalone login'
     if ($root.Current.Name -ne 'FinEdu 账户登录' -or (Find-Control Prompt)) { throw 'Main window visible before login.' }
     $null = Wait-For { (Find-Control LoginButton).Current.IsEnabled } 'local backend'
+    if ((Find-Control LoginButton).Current.Name -ne '登录') { throw "Startup failed: $((Find-Control Error).Current.Name)" }
+    if ($ApprovalPreview) { Test-Approval; return }
+    if ($SharingPreview) { Test-Sharing; return }
     Save-Preview 'images\FinEdu-login.png'
     Sign-In teacher wrong
-    $null = Wait-For { (Find-Control Error).Current.Name -eq '账号或密码不正确。' } 'bad password'
+    $loginError = Wait-For { (Find-Control Error).Current.Name } 'bad password'
+    if ($loginError -ne '账号或密码不正确。') { throw "Unexpected login result: $loginError" }
     if ((Get-Root).Current.Name -ne 'FinEdu 账户登录') { throw 'Invalid login changed windows.' }
     Sign-In teacher teacher
     $root = Wait-For {
@@ -383,6 +557,12 @@ try {
         throw 'Expected only the signed-in, no-key workspace.'
     }
     Save-Preview 'images\FinEdu-preview.png'
+    Click SharingButton
+    $null = Wait-For { (Find-Control ShareEmpty).Current.Name -eq '共享服务尚未接入' } 'sharing not installed'
+    if ((Find-Control ShareNew).Current.IsEnabled) { throw 'Posting available without a sharing server.' }
+    Save-Evidence 'sharing-unavailable.png'
+    Click SharingBack
+    $null = Wait-For { Is-Shown Prompt } 'returned to tasks'
     Assert-Sidebar $false
     $win = $root.GetCurrentPattern([WindowPattern]::Pattern)
     $win.SetWindowVisualState([WindowVisualState]::Maximized)
@@ -420,10 +600,19 @@ try {
     Assert-Sidebar $false
     $transform.Resize($size.Width, $size.Height)
     Assert-Sidebar $false
-    $teacherModes = Assert-Modes @('知识答疑','备课设计','练习生成','作业点评')
-    if (!(Is-Shown WorkflowButton)) { throw 'Tutor delegation missing.' }
+    $teacherModes = Assert-Modes @('备课讨论','备课设计','练习生成','作业点评')
+    $null = Wait-For {
+        (Find-VisibleText '今天想讨论哪节课？') -and
+        (Find-Control Hint).Current.Name -eq '输入年级、课题或想讨论的教学问题…' -and
+        (Find-VisibleByName '如何导入一次函数？')
+    } 'teacher lesson discussion'
+    Save-Evidence '18-teacher-discussion.png'
+    Click TutorExample1
+    $null = Wait-For { (Find-Control Prompt).GetCurrentPattern([ValuePattern]::Pattern).Current.Value -like '*初二学生讲一次函数*' } 'discussion example'
+    if ((Is-Shown WorkflowButton) -or (Is-Shown PillWorkflow)) { throw 'Standalone button or delegation active.' }
     $teacherModes[1].GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
     $null = Wait-For { (Find-Control Question).Current.Name -eq '这节课要教什么？' } 'lesson mode'
+    Enable-Delegation
     Click Example
     Click Account
     $null = Wait-For { Find-Control CancelButton } 'account dialog'
@@ -434,25 +623,26 @@ try {
     $null = Wait-For { Find-Control Password } 'switch login'
     Sign-In student student
     $null = Wait-For { (Find-Control Account).Current.Name -eq '已登录：student' } 'student session'
-    $studentModes = Assert-Modes @('知识答疑','练习生成','作业点评','学习教练')
+    $studentModes = Assert-Modes @('学习教练','练习生成','作业点评')
+    $null = Wait-For { !(Is-Shown PillWorkflow) } 'lesson delegation cleared on switch'
     if (!$studentModes[0].GetCurrentPattern([SelectionItemPattern]::Pattern).Current.IsSelected -or
         (Find-Control Prompt).GetCurrentPattern([ValuePattern]::Pattern).Current.Value) { throw 'Lesson draft still active.' }
     Save-Preview 'images\FinEdu-student.png'
 
-    # Learning coach: fifth mode, student only — welcome, example chips and archive entry.
-    $studentModes[3].GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
+    # Learning coach: the only student conversation, with both Q&A and planning examples.
+    $studentModes[0].GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
     $null = Wait-For {
         (Is-Shown CoachWelcomeTitle) -and
         (Is-Shown StudyArchiveButton) -and
-        (Find-Control Hint).Current.Name -eq '和教练说你的学习目标，或粘贴你的作答…' -and
-        (Find-VisibleText '今天想怎么学？') -and
-        (Find-VisibleText '告诉教练你的学习目标，或从下面的示例开始') -and
+        (Find-Control Hint).Current.Name -eq '直接提问、粘贴作答，或说说你的学习目标…' -and
+        (Find-VisibleText '今天想弄懂什么？') -and
+        (Find-VisibleText '可以直接提问，也可以从下面的示例开始') -and
         (Find-VisibleByName '开始目标诊断')
     } 'coach mode'
-    if (!(Find-VisibleText '七步学习闭环：目标诊断 → 周计划 → 每日学习 → 主动回忆 → 批改归档 → 间隔复习 → 周复盘')) {
+    if (!(Find-VisibleText '从一个问题开始，讲清思路，再一起安排练习和复习。')) {
         throw 'Coach welcome subtitle missing.'
     }
-    if ((Find-Control EmptyText).Current.Name -ne '告诉教练你的学习目标，或从下面的示例开始') { throw 'Unexpected coach empty text.' }
+    if ((Find-Control EmptyText).Current.Name -ne '可以直接提问，也可以从下面的示例开始') { throw 'Unexpected coach empty text.' }
     foreach ($label in '开始目标诊断','生成周计划','今日学习卡','主动回忆','帮我批改','周复盘') {
         if (!(Find-VisibleByName $label)) { throw "Missing coach example: $label" }
     }
@@ -461,28 +651,22 @@ try {
     $chip.GetCurrentPattern([InvokePattern]::Pattern).Invoke()
     $null = Wait-For { (Find-Control Prompt).GetCurrentPattern([ValuePattern]::Pattern).Current.Value -like '【目标诊断】*' } 'coach example fills prompt'
     (Find-Control Prompt).GetCurrentPattern([ValuePattern]::Pattern).SetValue('')
-    $null = Wait-For { (Find-Control Hint).Current.Name -eq '和教练说你的学习目标，或粘贴你的作答…' } 'coach hint restored'
+    $null = Wait-For { (Find-Control Hint).Current.Name -eq '直接提问、粘贴作答，或说说你的学习目标…' } 'coach hint restored'
 
-    Click-Mouse WorkflowButton
-    $null = Wait-For { (Is-Shown AutoDelegate) -and (Find-Control WorkflowCost).Current.Name -like '*1 次请求*' } 'workflow defaults off'
-    (Find-Control AutoDelegate).GetCurrentPattern([TogglePattern]::Pattern).Toggle()
-    $null = Wait-For { (Find-Control WorkflowCost).Current.Name -like '*8 个子代理*最多 10 次请求' } 'workflow request count'
+    Enable-Delegation
     Save-Evidence '17-workflow.png'
-    Click WorkflowClose
-    $null = Wait-For { !(Is-Shown AutoDelegate) -and (Find-Control WorkflowButton).Current.Name -like '*10 次请求' } 'collapsed cost warning'
 
-    # Back to the tutor conversation before opening the workspace (this session has no fixture yet).
-    $studentModes[0].GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
+    $studentModes[1].GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
     $null = Wait-For {
-        (Find-VisibleText '今天想弄懂什么？') -and
-        (Find-VisibleText '直接提问，或从下面的例子开始') -and
-        (Find-Control WorkflowButton).Current.Name -eq '子代理' -and !(Is-Shown AutoDelegate) -and
+        !(Is-Shown PillWorkflow) -and
         !(Is-Shown StudyArchiveButton) -and
-        (Find-VisibleByName '单利和复利有什么区别？')
-    } 'tutor mode restored after coach'
-    $studentModes[3].GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
-    $null = Wait-For { (Find-Control WorkflowButton).Current.Name -eq '子代理' -and !(Is-Shown AutoDelegate) } 'workflow reset on mode change'
+        !(Is-Shown PermissionPill)
+    } 'coach controls hidden outside coach'
     $studentModes[0].GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
+    $null = Wait-For { !(Is-Shown PillWorkflow) -and (Is-Shown CoachQuestion) } 'workflow reset on mode change'
+    Click CoachQuestion
+    $null = Wait-For { (Find-Control Prompt).GetCurrentPattern([ValuePattern]::Pattern).Current.Value -like '*单利与复利*' } 'direct question in coach'
+    (Find-Control Prompt).GetCurrentPattern([ValuePattern]::Pattern).SetValue('')
 
     Click StudyButton
     $null = Wait-For { (Find-Control StudyCount).Current.Name -eq '共 0 次成绩' } 'empty student workspace'
@@ -492,10 +676,10 @@ try {
         (Is-Shown MemoryEmpty) -and (Is-Shown MemoryHint)
     } 'empty study memory list'
     if ((Find-Control MemoryList).Current.Name -ne '学习记忆列表') { throw 'Memory list is not reachable.' }
-    if ((Find-Control MemoryHint).Current.Name -ne '学习记忆由 AI 在答疑与练习中自动记录；可删除不想保留的条目，勿填写个人信息。') {
+    if ((Find-Control MemoryHint).Current.Name -ne '学习记忆来自练习生成与作业点评，可逐条删除。学习教练使用独立的学习档案。') {
         throw 'Unexpected memory hint text.'
     }
-    if ((Find-Control MemoryEmpty).Current.Name -ne '还没有学习记忆；在答疑或练习中，AI 会把值得记住的偏好、目标与薄弱点自动记在这里。') {
+    if ((Find-Control MemoryEmpty).Current.Name -ne '还没有学习记忆。练习中的学习偏好和作业点评发现的薄弱点会记录在这里。') {
         throw 'Unexpected empty memory text.'
     }
     # Memory is decided and recorded by the model: the workspace must not offer any manual add controls.
@@ -511,7 +695,7 @@ try {
     Sign-In teacher teacher
     $null = Wait-For { (Find-Control Account).Current.Name -eq '已登录：teacher' } 'teacher restored'
     if ((Find-Control StudyButton).Current.BoundingRectangle.Width -gt 0) { throw 'Student workspace visible to teacher.' }
-    $teacherModes = Assert-Modes @('知识答疑','备课设计','练习生成','作业点评')
+    $teacherModes = Assert-Modes @('备课讨论','备课设计','练习生成','作业点评')
     if (!$teacherModes[2].GetCurrentPattern([SelectionItemPattern]::Pattern).Current.IsSelected) {
         throw 'Quiz selection lost when restoring lesson mode.'
     }
@@ -531,19 +715,21 @@ try {
     $root = Wait-For { $w = Get-Root; if ($w.Current.Name -and $w.Current.Name -ne 'FinEdu 账户登录') { $w } } 'student main'
     $null = Wait-For { (Find-Control StudyPreview).Current.Name -like '*分配律*' } 'persistent report preview'
     # Learning coach in the seeded workspace: welcome, example chips, archive entry and preview.
-    $studentModes = Assert-Modes @('知识答疑','练习生成','作业点评','学习教练')
+    $studentModes = Assert-Modes @('学习教练','练习生成','作业点评')
+    $studentModes[1].GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
+    $null = Wait-For { !(Is-Shown StudyArchiveButton) } 'quiz before coach'
     $navTopBefore = $studentModes[0].Current.BoundingRectangle.Top
-    $studentModes[3].GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
+    $studentModes[0].GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
     $null = Wait-For {
         (Is-Shown CoachWelcomeTitle) -and
         (Is-Shown StudyArchiveButton) -and
-        (Find-Control Hint).Current.Name -eq '和教练说你的学习目标，或粘贴你的作答…' -and
-        (Find-VisibleText '今天想怎么学？') -and
-        (Find-VisibleText '告诉教练你的学习目标，或从下面的示例开始') -and
+        (Find-Control Hint).Current.Name -eq '直接提问、粘贴作答，或说说你的学习目标…' -and
+        (Find-VisibleText '今天想弄懂什么？') -and
+        (Find-VisibleText '可以直接提问，也可以从下面的示例开始') -and
         (Find-VisibleByName '开始目标诊断')
     } 'coach mode with seeded archive'
-    if (!(Find-VisibleText '七步学习闭环：目标诊断 → 周计划 → 每日学习 → 主动回忆 → 批改归档 → 间隔复习 → 周复盘')) { throw 'Coach welcome subtitle missing.' }
-    if ((Find-Control EmptyText).Current.Name -ne '告诉教练你的学习目标，或从下面的示例开始') { throw 'Unexpected coach empty text.' }
+    if (!(Find-VisibleText '从一个问题开始，讲清思路，再一起安排练习和复习。')) { throw 'Coach welcome subtitle missing.' }
+    if ((Find-Control EmptyText).Current.Name -ne '可以直接提问，也可以从下面的示例开始') { throw 'Unexpected coach empty text.' }
     foreach ($label in '开始目标诊断','生成周计划','今日学习卡','主动回忆','帮我批改','周复盘') {
         if (!(Find-VisibleByName $label)) { throw "Missing coach example: $label" }
     }
@@ -603,6 +789,11 @@ try {
     Assert-WindowTextLike $root '*80 分*' 'Progress score missing.'
     Assert-WindowTextLike $root '*62%*' 'Mastery 62% missing.'
     Assert-WindowTextLike $root '*78%*' 'Mastery 78% missing.'
+    Click ExportProgress
+    $null = Wait-For { (Find-Control ArchiveStatus).Current.Name -eq '已导出 Excel：progress/progress.xlsx' } 'Excel export'
+    $xlsx = Join-Path $data.FullName 'FinEduApp\workspaces\student\study-coach\progress\progress.xlsx'
+    if (!(Test-Path -LiteralPath $xlsx)) { throw 'Progress workbook missing.' }
+    if ($EvidenceDir) { Copy-Item -LiteralPath $xlsx -Destination $EvidenceDir }
     Start-Sleep -Milliseconds 250
     Save-Evidence '10-archive-progress.png'
 
@@ -676,6 +867,16 @@ try {
     $docx = Join-Path $data.FullName 'FinEduApp\workspaces\student\study-coach\reports\2026-W51.docx'
     $reportCheck = Assert-ReportDocx $docx
     Write-Output "Exported report docx: $($reportCheck.Length) bytes, $($reportCheck.Entries.Count) zip entries."
+    Click ArchiveReportSlides_2026-W51
+    $null = Wait-For { (Find-Control ArchiveStatus).Current.Name -eq '已导出 PPT：reports/2026-W51.pptx' } 'PPT export'
+    $pptx = Join-Path $data.FullName 'FinEduApp\workspaces\student\study-coach\reports\2026-W51.pptx'
+    if (!(Test-Path -LiteralPath $pptx)) { throw 'Report slides missing.' }
+    if ($EvidenceDir) { Copy-Item -LiteralPath $docx,$pptx -Destination $EvidenceDir }
+    $toggle = (Find-Control ReminderSwitch).GetCurrentPattern([TogglePattern]::Pattern)
+    $toggle.Toggle()
+    $null = Wait-For { $toggle.Current.ToggleState -eq [ToggleState]::Off } 'disable reminders'
+    $toggle.Toggle()
+    $null = Wait-For { $toggle.Current.ToggleState -eq [ToggleState]::On } 'enable reminders'
     Start-Sleep -Milliseconds 250
     Save-Evidence '14-archive-exported.png'
 
@@ -699,7 +900,7 @@ try {
         try {
             (Is-Shown CoachWelcomeTitle) -and
             (Is-Shown StudyArchiveButton) -and
-            (Find-VisibleText '今天想怎么学？') -and
+            (Find-VisibleText '今天想弄懂什么？') -and
             !(Is-Shown ArchiveTab_reports) -and
             !(Is-Shown ArchiveReportPreview) -and
             !(Is-Shown ArchiveReportView_2026-W51)
@@ -722,14 +923,12 @@ try {
     Click StudyArchiveClose
     $null = Wait-For { (Is-Shown CoachWelcomeTitle) -and (Is-Shown StudyArchiveButton) -and !(Is-Shown ArchiveTab_reports) } 'archive closed again'
 
-    # Leaving coach mode hides the archive entry and restores the tutor conversation.
-    $studentModes[0].GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
+    # Leaving coach mode hides the archive entry.
+    $studentModes[1].GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
     $null = Wait-For {
-        (Find-VisibleText '今天想弄懂什么？') -and
-        (Find-VisibleText '直接提问，或从下面的例子开始') -and
         !(Is-Shown StudyArchiveButton) -and
-        (Find-VisibleByName '单利和复利有什么区别？')
-    } 'back to tutor mode'
+        !(Is-Shown PermissionPill)
+    } 'back to quiz mode'
 
     Click StudyButton
     $null = Wait-For { (Find-Control RoundTitle).Current.Name -eq '第 8 次  ·  92 分' } 'latest score'
@@ -741,7 +940,7 @@ try {
         (Find-VisibleText '先给提示，再给完整步骤。')
     } 'persistent study memories'
     if (Is-Shown MemoryEmpty) { throw 'Empty memory hint visible with saved memories.' }
-    if ((Find-Control MemoryHint).Current.Name -ne '学习记忆由 AI 在答疑与练习中自动记录；可删除不想保留的条目，勿填写个人信息。') {
+    if ((Find-Control MemoryHint).Current.Name -ne '学习记忆来自练习生成与作业点评，可逐条删除。学习教练使用独立的学习档案。') {
         throw 'Unexpected memory hint text.'
     }
     foreach ($id in 'MemoryInput','MemorySubject','MemoryKind','SaveMemory','SubjectHint','InputHint') {
