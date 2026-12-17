@@ -104,6 +104,7 @@
 
 ### 文档
 
+- 更新 `README.md` 账户与数据目录说明（注册入口、账户间 profile 隔离、演示账户共用数据），并在登录/注册章节加入登录页与注册页截图（重截 `images/FinEdu-login.png`、新增 `images/FinEdu-register.png`）；同步 `HANDOVER.md` 截图清单、测试计数与文档说明。`tests/ui_login.ps1` 以 UTF-8 BOM 保存并以 `__COMPAT_LAYER=DPIUNAWARE` 启动被测应用，避免 Windows PowerShell 5.1 解析中文失败及高 DPI 下截图/UIA 几何错位，`-UpdatePreviews` 现同时重截注册页。
 - 仓库预览截图统一移至 `images/` 目录；`README.md` 图片链接与源码导航、`tests/ui_login.ps1` 重截路径、`HANDOVER.md` 文件表与提交身份哈希、`CHANGELOG.md` 中的截图路径同步更新。
 - 更新 `README.md`（学习教练「查看与导出」改为主窗口内学习档案视图与内嵌周报预览、新增 `images/FinEdu-archive.png`、FAQ/数据目录/源码导航/测试命令同步）、`HANDOVER.md`（文件表 `StudyArchiveView`、`DocumentWindow` 仅 Markdown 预览、§3/§4 红线/§5/§6/§7/§8/§9/§10 同步主窗口内视图与内嵌预览、预览表加 `images/FinEdu-archive.png`、红线 16 禁止恢复独立弹窗）与 `CHANGELOG.md`，记录学习档案由独立弹窗改为主窗口内嵌视图。
 - 更新 `README.md`（新增「学习教练」章节：七步闭环、学习方法论 Skill、学习档案文件与查看/导出 Word、学习记忆与学习档案分工、本轮不包含的 P1/P2；同步功能表、账户与模式、数据目录、离机数据、使用限制、常见问题、开发与测试说明、源码导航与预览图 `images/FinEdu-coach.png`）、`HANDOVER.md`（文件表、§3 `POST /jobs mode=coach`、`GET /study/archive`、`FINEDU_STUDY:` 六种 op 与上限、Skill 注入与档案快照、写域/共享文件、§7 冒烟清单、§8 教练模式/学习档案窗/周报 UIA 表、§9 快照与限制/红线、§10 模板）与 `CHANGELOG.md`，记录学习教练、学习方法论 Skill 与学习档案。

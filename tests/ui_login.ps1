@@ -1,4 +1,4 @@
-# Run in Windows PowerShell after a Release build, with other FinEdu instances closed.
+﻿# Run in Windows PowerShell after a Release build, with other FinEdu instances closed.
 using namespace System.Windows.Automation
 param([switch]$UpdatePreviews, [switch]$StudyPreview, [string]$EvidenceDir, [switch]$ApprovalPreview, [switch]$SharingPreview)
 
@@ -22,6 +22,8 @@ function Start-TestApp {
     $info.UseShellExecute = $false
     $info.WorkingDirectory = $repo
     $info.EnvironmentVariables['LOCALAPPDATA'] = $data.FullName
+    # Keep UIA geometry and preview screenshots at 96 DPI on high-DPI displays.
+    $info.EnvironmentVariables['__COMPAT_LAYER'] = 'DPIUNAWARE'
     $info.EnvironmentVariables.Remove('FINEDU_DEEPSEEK_KEY')
     if ($ApprovalPreview -or $SharingPreview) {
         # Start the actual Release client against a test-only backend entry point in a private tree.
