@@ -12,7 +12,7 @@
   - 隐藏指令 `FINEDU_STUDY: {json}`：六种 op 的字段校验、上限、幂等与跳过规则见 HANDOVER §3；任何模式（含 `progress` 报告）均剥离，不出现在正文、复制、对话记录、`history`、报告与导出文档中；仅 `coach` 且在任务置 `completed` 前经 `asyncio.to_thread` 尽力应用；`FINEDU_STUDY:` 协议原文与标记行不得向用户展示。
   - 新增主窗口内学习档案视图 `desktop/StudyArchiveView.xaml`（`.cs`）：在学习教练模式下点「学习档案」按钮切到主窗口内容区的只读视图（不另开窗口；仅 `student` 且仅教练模式可见），`StudyArchiveClose`（无障碍名「返回学习教练」）返回教练视图；只读查看学习方法论、学习者画像、周计划、进度、错题本、周报；周报「查看」在视图内嵌预览（`ArchiveReportPreview`，`ArchiveReportTitle`=`周报 · <周次>`、`ArchiveReportBody`、`ArchiveReportBack`=「返回周报列表」），不再打开 `DocumentWindow`；「导出 Word」仍用 `WorksheetDocx.BuildReport`（页眉 `FinEdu · 学习教练 · 周报`，写入 `reports\<周次>.docx`）；支持「刷新」「打开档案文件夹」「重试」；默认页签按「有周报 → 周报；否则有周计划 → 周计划；否则学习者画像」选择。
   - 新增 `GET /study/archive`（仅 `student`：未登录 401 `请先登录。`、`teacher` 403 `仅学生账户可访问学习工作区。`、读取/校验失败 503 `无法读取学习档案，请检查本地数据。`）；`POST /jobs` 接受 `mode=coach`；`agent.py` 为教练拼接 Skill+档案提示词、不注入学习记忆、不评分、不写自动薄弱点；`coach` 不读写 `learning.sqlite3`，学习档案也不参与记忆注入。
-  - 新增 `tests/test_study.py`（12 项 = `StudyStoreTests` 8 + `StudyApiTests` 4），扩充 `tests/study_fixture.py`（画像/周计划/进度/两条错题/周报夹具）；测试总数 67 → 79（service 23、framing 5、metadata 5、auth 10、workspace 6、memory 18、study 12）；`tests/ui_login.ps1` 同步学习教练与学习档案 UIA 冒烟及 `FinEdu-coach.png` 预览（见「变更」）。
+  - 新增 `tests/test_study.py`（12 项 = `StudyStoreTests` 8 + `StudyApiTests` 4），扩充 `tests/study_fixture.py`（画像/周计划/进度/两条错题/周报夹具）；测试总数 67 → 79（service 23、framing 5、metadata 5、auth 10、workspace 6、memory 18、study 12）；`tests/ui_login.ps1` 同步学习教练与学习档案 UIA 冒烟及 `images/FinEdu-coach.png` 预览（见「变更」）。
 - **内嵌 MCP 学习记忆（AI 自动决定并记录）**：学生工作区「最近状态」里的「学习记忆」由旧的 500 字单条手填 note 改为记忆列表（偏好 / 薄弱点 / 目标 / 笔记）；不再提供手动输入框、添加按钮或 `POST /workspace/memories`（返回 405），记忆由 AI 在答疑与练习中自动记录，可查看与逐条删除；旧版 500 字学习记忆首次打开时自动迁移为一条 `kind=note`、`source=旧版学习记忆` 的笔记。
   - 新增 `backend/memory.py`：`MemoryStore` 将记忆逐条用 DPAPI 加密写入账户库 `workspaces\student\learning.sqlite3` 的 `memories` 表（`meta` 记录 `memory_schema`）；上限 200 条，内容 1–1000 字、学科/知识点 ≤60 字、标签 ≤10 个、依据 ≤500 字；按 `kind + subject + 归一化内容` 去重合并；`SOURCES`/`TOOL_SOURCES` 增加 `模型记忆`，`remember` 的 `source` 接受 `学习记忆`（默认）、`模型记忆`、`作业点评`。
   - 新增 `MEMORY_POLICY` 隐藏指令协议：student 的 `tutor`/`quiz` 生成时在系统提示词末尾追加该指令，模型若判断本轮出现值得长期记住的学习偏好/目标/薄弱点/笔记，可在回答末尾另起独立行输出 `FINEDU_MEMORY:{单行 JSON}`（`kind`、`content` 必填，可选 `subject`/`tags`/`evidence`，各有长度与数量上限）；`strip_memory_markers` 在任何模式下剥离这些行并解析条目（仅 `tutor`/`quiz` 记录），非法条目静默丢弃，单次最多记录 5 条；`job.answer`、复制与交付只含剥离后的正文；`record_model_memories` 经 MCP `remember(..., source='模型记忆')` 尽力写入，失败只记 warning、不影响答案、成绩与报告；标记内容入库前已由 `generate()` 做密钥脱敏。
@@ -51,14 +51,14 @@
 
 ### 变更
 
-- 学习档案由独立 `StudyArchiveWindow` 弹窗改为主窗口内视图 `StudyArchiveView`（`MainWindow.xaml` 的 `Archive`）：点「学习档案」隐藏任务区/学生工作区并显示只读档案视图，周报「查看」改为视图内嵌预览（`ArchiveReportPreview`/`ArchiveReportTitle`/`ArchiveReportBody`/`ArchiveReportBack`，标题 `周报 · <week>`）；`StudyArchiveClose` 文案/无障碍名改为「返回学习教练」；删除 `DocumentWindow.ForReport` 与 `PreviewLabel`（`DocumentWindow` 仅保留 Markdown 交付预览）；新增预览 `FinEdu-archive.png`（1160×790）；`-StudyPreview` 重截 `FinEdu-student/workspace/coach/archive.png`，`-UpdatePreviews` 另重截 `FinEdu-login/preview.png`；离线测试仍 79 项，无后端/接口变更。
+- 学习档案由独立 `StudyArchiveWindow` 弹窗改为主窗口内视图 `StudyArchiveView`（`MainWindow.xaml` 的 `Archive`）：点「学习档案」隐藏任务区/学生工作区并显示只读档案视图，周报「查看」改为视图内嵌预览（`ArchiveReportPreview`/`ArchiveReportTitle`/`ArchiveReportBody`/`ArchiveReportBack`，标题 `周报 · <week>`）；`StudyArchiveClose` 文案/无障碍名改为「返回学习教练」；删除 `DocumentWindow.ForReport` 与 `PreviewLabel`（`DocumentWindow` 仅保留 Markdown 交付预览）；新增预览 `images/FinEdu-archive.png`（1160×790）；`-StudyPreview` 重截 `FinEdu-student/workspace/coach/archive.png`，`-UpdatePreviews` 另重截 `FinEdu-login/preview.png`；离线测试仍 79 项，无后端/接口变更。
 - 学生端模式栏新增第 5 个「学习教练」入口（`CoachMode`，仅 `student` 可见；教师/学生各四个可见模式，`coach` 与 `tutor` 共用多轮对话、气泡、追问历史、复制对话与停止生成）；教练欢迎区（「今天想怎么学？」+ 七步闭环副标题）、六个快捷示例（「开始目标诊断」「生成周计划」「今日学习卡」「主动回忆」「帮我批改」「周复盘」，点击填入输入框）与「学习档案」按钮随模式/账户显示（点击后在主窗口内打开学习档案视图，不另开窗口；`StudyArchiveClose`/无障碍名「返回学习教练」回到对话）；教练模式 `Hint` 为「和教练说你的学习目标，或粘贴你的作答…」、空态文案为「告诉教练你的学习目标，或从下面的示例开始」。
 - `backend/agent.py` 的 `generate(..., coach='')` 新增教练提示词参数；`ROLES['coach']` 与 `MULTI_TURN_NOTE` 生效，教练任务不注入学习记忆、不记录模型自动记忆、不评分、不写自动薄弱点；`strip_study_markers` 对所有模式的回答剥离 `FINEDU_STUDY:` 行（`progress` 报告同样剥离），仅 `coach` 应用档案指令；档案写入失败不影响回答、任务状态、成绩与报告。
-- `tests/study_fixture.py` 增加 2026-W51 学习档案夹具（画像、周计划、进度、两条错题、周报）并保留两条学习记忆；`tests/ui_login.ps1` 补充学习教练/学习档案 UIA 冒烟（教练模式欢迎区、六个示例、主窗口内学习档案视图六页签（默认周报页）、视图内嵌周报预览（`ArchiveReportPreview`/`ArchiveReportTitle`/`ArchiveReportBody`/`ArchiveReportBack`）、导出 Word、刷新与 `StudyArchiveClose` 返回学习教练（不打开独立窗口）；证据 `05-coach-welcome.png`～`16-archive-returned.png`（06–16 为主窗口截图，`16-archive-returned.png` 为从周报预览点「返回学习教练」后的教练欢迎页））并重截 `FinEdu-coach.png`、`FinEdu-archive.png`（`-StudyPreview` 重截 `FinEdu-student.png`、`FinEdu-workspace.png`、`FinEdu-coach.png`、`FinEdu-archive.png`；`-UpdatePreviews` 另含 `FinEdu-login.png`、`FinEdu-preview.png`；`-EvidenceDir` 另存 16 张流程截图）。
+- `tests/study_fixture.py` 增加 2026-W51 学习档案夹具（画像、周计划、进度、两条错题、周报）并保留两条学习记忆；`tests/ui_login.ps1` 补充学习教练/学习档案 UIA 冒烟（教练模式欢迎区、六个示例、主窗口内学习档案视图六页签（默认周报页）、视图内嵌周报预览（`ArchiveReportPreview`/`ArchiveReportTitle`/`ArchiveReportBody`/`ArchiveReportBack`）、导出 Word、刷新与 `StudyArchiveClose` 返回学习教练（不打开独立窗口）；证据 `05-coach-welcome.png`～`16-archive-returned.png`（06–16 为主窗口截图，`16-archive-returned.png` 为从周报预览点「返回学习教练」后的教练欢迎页））并重截 `images/FinEdu-coach.png`、`images/FinEdu-archive.png`（`-StudyPreview` 重截 `images/FinEdu-student.png`、`images/FinEdu-workspace.png`、`images/FinEdu-coach.png`、`images/FinEdu-archive.png`；`-UpdatePreviews` 另含 `images/FinEdu-login.png`、`images/FinEdu-preview.png`；`-EvidenceDir` 另存 16 张流程截图）。
 - 学生工作区的「学习记忆」改为 AI 自动记录的记忆列表（仅查看 + 每条删除按钮）：列表展示类型、学科/知识点、`#标签`、来源与时间、正文和可选依据；计数、状态与空态提示同步更新，不提供手动添加或编辑。旧 500 字单条输入框、`StudyNote`/`SaveNote`、`Workspace.memory`/`save_note`、旧 `note` 字段以及 `POST /workspace/memories`、`AddMemory` 已移除，不再回填输入框。
 - 旧版学习记忆迁移：首次打开工作区时把旧 `notes` 行内容（超 1000 字截断）幂等写入为一条 `id=mem_legacy0001` 的笔记；旧行保留但不再读取，迁移失败不阻塞打开。
 - 学习记忆仅 `student` 可用，继续使用 Windows DPAPI 逐条加密保存于本机 `workspaces\student\learning.sqlite3`，不联网、不写入日志或会话记录；界面提示「学习记忆由 AI 在答疑与练习中自动记录；可删除不想保留的条目，勿填写个人信息。」。
-- `tests/test_workspace.py` 与 `tests/study_fixture.py` 同步新契约与夹具（两条固定 id 记忆：`mem_fixture01` 作业点评薄弱点、`mem_fixture02` 模型记忆偏好）；`tests/ui_login.ps1` 每次运行都包含「空态且无手动添加控件 → 加载两条夹具记忆并查看 → 删除一条 → 重启确认删除持久/剩余条目仍在 → 错题切换」，断言 `MemoryStatus` 依次为 `尚未记录` → `已自动记录` → `已删除` → `已自动记录`，`MemoryHint` 始终显示完整提示句；`-StudyPreview` 重截 `FinEdu-workspace.png`、`FinEdu-student.png`；`-UpdatePreviews` 另重截登录页与主界面预览（`FinEdu-login.png`、`FinEdu-preview.png`，也重截 `FinEdu-student.png`、`FinEdu-workspace.png`）。
+- `tests/test_workspace.py` 与 `tests/study_fixture.py` 同步新契约与夹具（两条固定 id 记忆：`mem_fixture01` 作业点评薄弱点、`mem_fixture02` 模型记忆偏好）；`tests/ui_login.ps1` 每次运行都包含「空态且无手动添加控件 → 加载两条夹具记忆并查看 → 删除一条 → 重启确认删除持久/剩余条目仍在 → 错题切换」，断言 `MemoryStatus` 依次为 `尚未记录` → `已自动记录` → `已删除` → `已自动记录`，`MemoryHint` 始终显示完整提示句；`-StudyPreview` 重截 `images/FinEdu-workspace.png`、`images/FinEdu-student.png`；`-UpdatePreviews` 另重截登录页与主界面预览（`images/FinEdu-login.png`、`images/FinEdu-preview.png`，也重截 `images/FinEdu-student.png`、`images/FinEdu-workspace.png`）。
 - 练习生成结果区在正文上方新增「文本」小标题（`AnswerLabel`），原 `Answer` 文本与复制逻辑保持不变；切换模式/会话记录时交付区按当前任务与状态显示或隐藏。
 - 学生侧栏收起时，「新建任务」与「最近状态」之间留出 18 DIP，与上方 Logo 的间距保持一致。
 - 登录窗改为输入式账户名（不再有首次设置/确认密码/下拉选择）；demo 账户固定为 `teacher`、`student`，密码与账户名相同。
@@ -69,7 +69,7 @@
 - 设置窗口左侧导航项的 UIA 名称改为纯标题文本（`密钥设置` 等），便于自动化读取。
 - 主界面左下角新增「设置」按钮，点击打开新的设置窗口（`desktop/SettingsWindow.xaml`/`.cs`）：左侧为功能导航（密钥设置、关于 FinEdu），右侧为详细设置区；新增只读的 `desktop/KeySettings.xaml`/`.cs` 作为「密钥设置」页，展示密钥与账户绑定状态并提供「重新读取状态」，不提供密钥输入或移除（密钥只来自 `FINEDU_DEEPSEEK_KEY` 与账户绑定密文）；「关于 FinEdu」页展示版本、本机数据目录与第三方许可说明；删除旧 `desktop/KeyWindow.xaml`/`.cs`。
 - 更新后端系统提示词 `SYSTEM_SUFFIX`（`backend/agent.py` 及对应测试 `tests/test_service.py`），引导模型使用清晰的中文 Markdown（含表格、代码块）与 LaTeX 公式作答。
-- 重截多轮对话预览图 `FinEdu-chat.png` 以展示 Markdown 代码块、深青气泡内反色 LaTeX 与块级数学公式效果。
+- 重截多轮对话预览图 `images/FinEdu-chat.png` 以展示 Markdown 代码块、深青气泡内反色 LaTeX 与块级数学公式效果。
 - 结果区布局改为「思考面板 / 正文」两行并按内容自适应；新增 2 项离线测试（思考透传与脱敏、长度上限与缺省），测试总数 28 → 30。
 - **删除「DeepSeek 密钥设置」窗口**（`desktop/KeyWindow.*`）与后端 `PUT/DELETE /credential`：DeepSeek 密钥不再有界面入口，改为 **账户绑定的加密变量**——后端在登录时从环境变量 `FINEDU_DEEPSEEK_KEY` 读取（存在且有效则重新封装保存），否则解开已保存的密文；密文写入 `%LOCALAPPDATA%\FinEduApp\secret.dpapi`，用 DPAPI 加 **登录密码派生的熵**（PBKDF2，独立上下文）封装，没有正确密码即使同一 Windows 用户也解不开。密钥只在登录期间存在于后端内存，登出或后端重启即清除；环境变量变更需重启应用生效。
 - `/status` 去掉 `remembered` 字段，改为返回 `{configured, loadError, stored}`（`stored` 表示密钥已按账户加密保存，仅本次运行时为 false）；密钥来源变化会取消进行中的任务并清空模型目录；`backend/agent.py` 的 401 文案改为「密钥无效，请检查环境变量后重启。」。
@@ -78,8 +78,9 @@
 
 ### 文档
 
-- 更新 `README.md`（学习教练「查看与导出」改为主窗口内学习档案视图与内嵌周报预览、新增 `FinEdu-archive.png`、FAQ/数据目录/源码导航/测试命令同步）、`HANDOVER.md`（文件表 `StudyArchiveView`、`DocumentWindow` 仅 Markdown 预览、§3/§4 红线/§5/§6/§7/§8/§9/§10 同步主窗口内视图与内嵌预览、预览表加 `FinEdu-archive.png`、红线 16 禁止恢复独立弹窗）与 `CHANGELOG.md`，记录学习档案由独立弹窗改为主窗口内嵌视图。
-- 更新 `README.md`（新增「学习教练」章节：七步闭环、学习方法论 Skill、学习档案文件与查看/导出 Word、学习记忆与学习档案分工、本轮不包含的 P1/P2；同步功能表、账户与模式、数据目录、离机数据、使用限制、常见问题、开发与测试说明、源码导航与预览图 `FinEdu-coach.png`）、`HANDOVER.md`（文件表、§3 `POST /jobs mode=coach`、`GET /study/archive`、`FINEDU_STUDY:` 六种 op 与上限、Skill 注入与档案快照、写域/共享文件、§7 冒烟清单、§8 教练模式/学习档案窗/周报 UIA 表、§9 快照与限制/红线、§10 模板）与 `CHANGELOG.md`，记录学习教练、学习方法论 Skill 与学习档案。
+- 仓库预览截图统一移至 `images/` 目录；`README.md` 图片链接与源码导航、`tests/ui_login.ps1` 重截路径、`HANDOVER.md` 文件表与提交身份哈希、`CHANGELOG.md` 中的截图路径同步更新。
+- 更新 `README.md`（学习教练「查看与导出」改为主窗口内学习档案视图与内嵌周报预览、新增 `images/FinEdu-archive.png`、FAQ/数据目录/源码导航/测试命令同步）、`HANDOVER.md`（文件表 `StudyArchiveView`、`DocumentWindow` 仅 Markdown 预览、§3/§4 红线/§5/§6/§7/§8/§9/§10 同步主窗口内视图与内嵌预览、预览表加 `images/FinEdu-archive.png`、红线 16 禁止恢复独立弹窗）与 `CHANGELOG.md`，记录学习档案由独立弹窗改为主窗口内嵌视图。
+- 更新 `README.md`（新增「学习教练」章节：七步闭环、学习方法论 Skill、学习档案文件与查看/导出 Word、学习记忆与学习档案分工、本轮不包含的 P1/P2；同步功能表、账户与模式、数据目录、离机数据、使用限制、常见问题、开发与测试说明、源码导航与预览图 `images/FinEdu-coach.png`）、`HANDOVER.md`（文件表、§3 `POST /jobs mode=coach`、`GET /study/archive`、`FINEDU_STUDY:` 六种 op 与上限、Skill 注入与档案快照、写域/共享文件、§7 冒烟清单、§8 教练模式/学习档案窗/周报 UIA 表、§9 快照与限制/红线、§10 模板）与 `CHANGELOG.md`，记录学习教练、学习方法论 Skill 与学习档案。
 - 更新 `README.md`（学生工作区「学习记忆」改为 AI 自动决定并记录：说明、数据目录、使用限制、常见问题、源码导航与测试说明）、`HANDOVER.md`（文件表、接口与 MCP 契约、隐藏指令协议、注入选条与自动薄弱点规则、写域、冒烟清单、UIA 表、快照与限制、红线）与 `CHANGELOG.md`，记录内嵌 MCP 学习记忆的自动记录方案。
 - 更新 `THIRD_PARTY_NOTICES.md`（补充 Markdig 与 WpfMath / XamlMath.Shared 许可声明）、`README.md` 与 `HANDOVER.md`。
 - 补充思考过程的文件清单、`/jobs` 契约与 UIA 约定（`README.md`、`HANDOVER.md`）。
@@ -94,14 +95,14 @@
 - 会话与任务管理：左侧记录右键菜单提供「重命名…」「复制内容」「删除…」「清空全部历史…」；新增 `desktop/RenameWindow` 重命名会话窗口（最多 80 字符、空名称校验）；对话与单次任务按各自格式复制内容；删除进行中的条目或清空全部历史会取消对应后台任务；右键空白区域不弹出菜单；WPF 列表在右键行时会按系统行为切换选中，但菜单操作始终以被右击行为准。
 - 后端 `POST /jobs` 支持可选 `history`（`user`/`assistant`、每条 1–8000 字符、最多 24 条，与当前提问合计 ≤28000 字符）；多轮请求在原系统提示词后追加「这是多轮对话：请结合上文回答当前问题，不要重复已经讲过的内容。」；`POST` 请求体上限提升到 200000 字节；校验错误文案更新为「请检查任务类型、输入长度、对话历史及所选模型参数。」。
 - 新增 8 项离线测试（历史契约与校验、多轮请求体与提示词、历史条数/字符上限与 `对话上下文过长` 错误、单次任务不带 `history`、真实 HTTP 200000 字节上限等），测试总数 20 → 28。
-- 新增 `FinEdu-chat.png`、`FinEdu-menu.png` 预览图并在 README 展示多轮对话与右键菜单。
+- 新增 `images/FinEdu-chat.png`、`images/FinEdu-menu.png` 预览图并在 README 展示多轮对话与右键菜单。
 
 ### 变更
 
 - 左侧栏「本次任务」改为「会话记录」；空态提示「还没有会话」；条目显示名称（首问或重命名标题，过长省略）、模式与时间、状态；对话条目首问完成后保留第一问作为名称。
 - 结果区在知识答疑对话模式下标题显示「对话」、空态为「输入问题，开始一段对话」，其它模式仍显示「生成结果」；提交/追问按钮、输入区标题与提示随模式及当前选中条目切换；「填入示例」只在会话首问时显示。
 - 选中知识答疑对话时输入框作为新追问输入框并清空草稿；选中单次任务时载入其原始问题；切换任务类型或点击「新建任务」会取消对旧条目的选中。
-- 版本号提升至 0.3.0，并同步 `app-meta.json`、程序集与清单文件；README 预览图重截（`FinEdu-preview.png`），思考滑块预览同步为带会话记录的新界面（`FinEdu-effort.png`）。
+- 版本号提升至 0.3.0，并同步 `app-meta.json`、程序集与清单文件；README 预览图重截（`images/FinEdu-preview.png`），思考滑块预览同步为带会话记录的新界面（`images/FinEdu-effort.png`）。
 
 ### 修复
 
@@ -145,7 +146,7 @@
 
 - 新增 `HANDOVER.md`：面向多 AI 并行改动的交接指南，覆盖代码地图、前后端接口契约、安全红线、写域分工与共享文件规则、常见改动配方、UIA/截图/后端验证手册、已知限制和接管开场模板。
 - README 增加协作交接入口链接；项目上级目录增加 `HANDOVER.md` 入口指针（不随仓库提交）。
-- README 增加「思考等级滑块」小节与 `FinEdu-effort.png` 效果图（Gemini 渐变 + 白色圆钮）；HANDOVER 补充滑块代码地图、UIA 定位方式与尺寸调整配方；新增并更新 `THIRD_PARTY_NOTICES.md`（第三方组件声明；滑块为自有设计，仅风格参考 Codex）。
+- README 增加「思考等级滑块」小节与 `images/FinEdu-effort.png` 效果图（Gemini 渐变 + 白色圆钮）；HANDOVER 补充滑块代码地图、UIA 定位方式与尺寸调整配方；新增并更新 `THIRD_PARTY_NOTICES.md`（第三方组件声明；滑块为自有设计，仅风格参考 Codex）。
 
 ## [0.1.1] - 2026-12-15
 

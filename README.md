@@ -31,7 +31,7 @@ FinEdu 是一款 Windows 桌面应用。学生可以围绕同一个问题连续�
 
 ### 2. 登录本地演示账户
 
-![FinEdu 独立登录页](FinEdu-login.png)
+![FinEdu 独立登录页](images/FinEdu-login.png)
 
 | 账户名 | 密码 | 主窗口入口 |
 | --- | --- | --- |
@@ -45,7 +45,7 @@ FinEdu 是一款 Windows 桌面应用。学生可以围绕同一个问题连续�
 <details>
 <summary>查看学生界面</summary>
 
-![学生账户的三列模式栏](FinEdu-student.png)
+![学生账户的三列模式栏](images/FinEdu-student.png)
 
 </details>
 
@@ -82,7 +82,7 @@ try {
 
 ## 使用指南
 
-![知识答疑：多轮对话、思考过程、单条复制和底部输入框](FinEdu-chat.png)
+![知识答疑：多轮对话、思考过程、单条复制和底部输入框](images/FinEdu-chat.png)
 
 > 仓库截图用于展示布局，部分截图仍显示旧版「密钥设置」。当前版本左下角为账户头像和账户名，密钥按上文配置。截图中的模型名称、档位和回答仅作演示。
 
@@ -97,14 +97,14 @@ try {
 
 用 `student` 登录，在模式栏选择「学习教练」。教练不会直接替你写完作业，而是按固定的「学习方法论 Skill」带你走完七步学习闭环：**目标诊断 → 周计划 → 每日学习 → 主动回忆 → 批改归档 → 间隔复习 → 周复盘**。它和「知识答疑」一样是多轮对话，会结合当前对话继续追问；每次回答前自动读取你的学习档案，回答后按需更新档案。该模式仅 `student` 可用，教师界面没有入口，接口也会拒绝（403）。
 
-![学习教练：七步学习闭环](FinEdu-coach.png)
+![学习教练：七步学习闭环](images/FinEdu-coach.png)
 
 - **开始**：直接说出学习目标、可用时间和薄弱章节，或点击输入框上方的快捷示例「开始目标诊断」「生成周计划」「今日学习卡」「主动回忆」「帮我批改」「周复盘」；在消息开头写上 `【目标诊断】`、`【周计划】`、`【每日学习】`、`【主动回忆】`、`【批改归档】`、`【周复盘】` 前缀即可指定当前步骤。首次使用通常先做 5–10 道诊断题，再定周计划。
 - **七步闭环**：目标诊断（诊断题、画像与基线）→ 周计划（先给草案，你确认后写入）→ 每日学习（学习卡与今日任务）→ 主动回忆（先出题、不给答案）→ 批改归档（按四维 Rubric 评分、归因并记错题与复习日期）→ 间隔复习（到期错题先回忆再重做）→ 周复盘（统计完成率、正确率与薄弱点，生成周报）。提问遵循「先提示、后讲解」：先给 1 级提示，仍卡住再逐步讲解，不直接代写可抄的答案。
 - **学习档案**：由 AI 通过隐藏指令自动读写，没有手动编辑界面；请通过对话让教练更新。文件位于 `%LOCALAPPDATA%\FinEduApp\workspaces\student\study-coach\`：`profile.md`（学习者画像：目标、可用时间、基线分、掌握度、薄弱点与学习约定）、`plan\plan.md`（周计划）、`progress\progress.json`（周次、连续学习天数、任务与知识点掌握度）、`mistakes\mistakes.csv`（错题本：日期、知识点、题干、作答、正确答案、错因、复习阶段与下次复习日期；带 BOM 的 UTF-8，可直接用 Excel 打开）与 `reports\<YYYY-Www>.md`（周报，最多保留最近 12 份）。
 - **查看与导出**：在学习教练模式下点击标题旁的「学习档案」按钮，学习档案视图会在主窗口内打开（不另开窗口；`student` 的其它模式与教师界面不显示该按钮），点「返回学习教练」回到对话。可切页查看学习方法论（Skill 正文）、学习者画像、周计划、进度、错题本与周报；周报可点「查看」在主窗口内嵌预览（点「返回周报列表」回到列表），或点「导出 Word」在 `reports\` 下生成同名 `.docx`；也可「打开档案文件夹」。
 
-![学习档案：主窗口内的周报页签](FinEdu-archive.png)
+![学习档案：主窗口内的周报页签](images/FinEdu-archive.png)
 
 - **先确认再写入**：周计划与周报会先在正文里给出草案或大纲，等你确认（或明确要求直接生成）后才写入档案；学习卡、批改结果、错题与进度等可直接更新，教练会在正文用「已更新：……」说明。
 - **不会显示隐藏指令**：教练写档案时在回答末尾输出的 `FINEDU_STUDY:{…}` 行会被后端剥离，不会出现在正文、复制内容或导出文件中；档案路径与 JSON 也不会直接展示给你。
@@ -128,7 +128,7 @@ try {
 
 用 `student` 登录，在「作业点评」里提交去掉个人信息的原题和作答。模型会在本次点评中给出百分制参考分。只有成功保存了有效评分、知识点和错题列表才会计数；缺少作答、格式无效、截断、生成失败或取消不计分。再次提交同一题会作为新一轮。
 
-![学生学习工作区（离线示例数据）](FinEdu-workspace.png)
+![学生学习工作区（离线示例数据）](images/FinEdu-workspace.png)
 
 - **看走势与错题**：侧栏「最近状态」默认显示最近 10 次成绩，按保存顺序排列。点击分数查看本轮知识点、错题、订正与点评，点「更早」翻页。原点评最多保留前 12,000 字符。
 - **阶段评价**：第 5、10、15… 次有效成绩保存后，自动沿用触发轮的模型和思考档位，**额外调用一次 DeepSeek，可能产生费用**。发送这 5 次的分数、知识点及错题摘要（每次最多 8 项、每项 180 字符）。侧栏摘要与工作区完整评价一直保留上一份成功结果，只有新评价保存成功才替换。中途退出或失败不自动补发，不影响下一个 5 次周期。
@@ -145,9 +145,9 @@ try {
 <details>
 <summary>查看新对话首页和会话右键菜单</summary>
 
-![新对话首页与示例问题](FinEdu-preview.png)
+![新对话首页与示例问题](images/FinEdu-preview.png)
 
-![会话记录的右键操作](FinEdu-menu.png)
+![会话记录的右键操作](images/FinEdu-menu.png)
 
 </details>
 
@@ -177,7 +177,7 @@ try {
 <details>
 <summary>查看思考等级滑块和键盘操作</summary>
 
-![思考等级：青蓝紫波带与星芒圆钮](FinEdu-effort.png)
+![思考等级：青蓝紫波带与星芒圆钮](images/FinEdu-effort.png)
 
 点击轨道直接选档，拖动时实时预览，松手后吸附并提交。选档后浮层保持打开。波带的幅度和流速随档位变化，关闭 Windows 动画效果后直接切档。
 
@@ -276,10 +276,10 @@ dotnet build desktop\FinEduApp.csproj -c Release
 # 登录界面回归（先关闭 FinEdu；使用临时数据目录，不继承 DeepSeek 密钥）
 powershell -NoProfile -File .\tests\ui_login.ps1
 
-# 登录 + 学生工作区/学习记忆 + 学习教练与学习档案 UIA 冒烟（无夹具首启：记忆空态无手动入口、教练欢迎区/示例/提示词回填 → 写入夹具后：教练欢迎区、主窗口内学习档案视图六页签、周报内嵌预览/导出 Word、记忆查看/删除 → 重启保留与错题切换），并重截 FinEdu-student.png、FinEdu-workspace.png、FinEdu-coach.png、FinEdu-archive.png
+# 登录 + 学生工作区/学习记忆 + 学习教练与学习档案 UIA 冒烟（无夹具首启：记忆空态无手动入口、教练欢迎区/示例/提示词回填 → 写入夹具后：教练欢迎区、主窗口内学习档案视图六页签、周报内嵌预览/导出 Word、记忆查看/删除 → 重启保留与错题切换），并重截 images/FinEdu-student.png、images/FinEdu-workspace.png、images/FinEdu-coach.png、images/FinEdu-archive.png
 powershell -NoProfile -File .\tests\ui_login.ps1 -StudyPreview
 
-# 可选：-UpdatePreviews 另重截 FinEdu-login.png、FinEdu-preview.png（也重截 FinEdu-student.png、FinEdu-workspace.png、FinEdu-coach.png、FinEdu-archive.png）；-EvidenceDir <目录> 另存 16 张流程截图（01–04 学习记忆，05–16 学习教练/学习档案/周报/返回教练）
+# 可选：-UpdatePreviews 另重截 images/FinEdu-login.png、images/FinEdu-preview.png（也重截 images/FinEdu-student.png、images/FinEdu-workspace.png、images/FinEdu-coach.png、images/FinEdu-archive.png）；-EvidenceDir <目录> 另存 16 张流程截图（01–04 学习记忆，05–16 学习教练/学习档案/周报/返回教练）
 
 # 启动桌面应用；无需另行启动 Uvicorn
 .\Start.cmd
@@ -300,6 +300,7 @@ powershell -NoProfile -File .\tests\ui_login.ps1 -StudyPreview
 | [后端入口](backend/__main__.py) · [本机接口](backend/api.py) · [模型与调度](backend/agent.py) · [学习记忆服务](backend/memory.py) | 服务生命周期、请求校验、DeepSeek 调用和任务队列；进程内 MCP 记忆服务（`remember`/`recall`/`forget`/`overview`）、注入选条、模型自动记忆（隐藏指令解析/剥离/自动记录）；coach 任务与档案快照注入 |
 | [学习工作区存储](backend/workspace.py) · [学生工作区界面](desktop/StudentWorkspace.xaml) | 成绩、评价与学习记忆的 DPAPI 存储、旧 500 字笔记迁移；记忆列表与删除界面（无手动添加） |
 | [学习教练与学习档案后端](backend/study.py) · [学习方法论 Skill](backend/skills/study-coach/SKILL.md) · [学习档案视图](desktop/StudyArchiveView.xaml) · [学习档案视图逻辑](desktop/StudyArchiveView.xaml.cs) | 七步学习闭环 Skill 的加载与提示词构建、`FINEDU_STUDY:` 隐藏指令剥离/六种档案 op 校验与写入、`/study/archive` 读取；主窗口内学习档案视图只读查看、内嵌周报预览与导出 Word、打开档案文件夹 |
+| [预览截图](images/) | README 展示用界面截图：主界面、多轮对话、会话菜单、思考滑块、登录页、学生工作区、最近状态与学习记忆、学习教练、学习档案 | UI 改动后用 `tests/ui_login.ps1` 重截同名文件（`-StudyPreview` / `-UpdatePreviews`）；目录名保持 `images/` |
 | [学习教练测试](tests/test_study.py) · [学习记忆测试](tests/test_memory.py) · [学习工作区测试](tests/test_workspace.py) | 学习教练/学习档案 12 项、内嵌 MCP 学习记忆 18 项、学习工作区 6 项离线回归测试 |
 | [账户](backend/accounts.py) · [密钥存储](backend/vault.py) · [测试](tests/) | 本地认证、DPAPI 与回归测试 |
 

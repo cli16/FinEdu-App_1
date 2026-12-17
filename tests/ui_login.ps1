@@ -135,7 +135,9 @@ public class FinEduPreview {
 
 function Save-Preview($name) {
     if (!$UpdatePreviews -and !($StudyPreview -and $name -match 'FinEdu-(student|workspace|coach|archive)\.png$')) { return }
-    Save-Shot (Join-Path $repo $name)
+    $target = Join-Path $repo $name
+    $null = New-Item -ItemType Directory -Force -Path (Split-Path -Parent $target)
+    Save-Shot $target
 }
 
 function Save-Evidence($name) {
@@ -319,7 +321,7 @@ try {
     $root = Wait-For { $w = Get-Root; if ($w.Current.Name) { $w } } 'standalone login'
     if ($root.Current.Name -ne 'FinEdu 账户登录' -or (Find-Control Prompt)) { throw 'Main window visible before login.' }
     $null = Wait-For { (Find-Control LoginButton).Current.IsEnabled } 'local backend'
-    Save-Preview 'FinEdu-login.png'
+    Save-Preview 'images\FinEdu-login.png'
     Sign-In teacher wrong
     $null = Wait-For { (Find-Control Error).Current.Name -eq '账号或密码不正确。' } 'bad password'
     if ((Get-Root).Current.Name -ne 'FinEdu 账户登录') { throw 'Invalid login changed windows.' }
@@ -332,7 +334,7 @@ try {
     if (!(Find-Control Prompt) -or (Find-Control Password) -or (Find-Control KeyState).Current.Name -notlike '尚未配置*') {
         throw 'Expected only the signed-in, no-key workspace.'
     }
-    Save-Preview 'FinEdu-preview.png'
+    Save-Preview 'images\FinEdu-preview.png'
     Assert-Sidebar $false
     $win = $root.GetCurrentPattern([WindowPattern]::Pattern)
     $win.SetWindowVisualState([WindowVisualState]::Maximized)
@@ -386,7 +388,7 @@ try {
     $studentModes = Assert-Modes @('知识答疑','练习生成','作业点评','学习教练')
     if (!$studentModes[0].GetCurrentPattern([SelectionItemPattern]::Pattern).Current.IsSelected -or
         (Find-Control Prompt).GetCurrentPattern([ValuePattern]::Pattern).Current.Value) { throw 'Lesson draft still active.' }
-    Save-Preview 'FinEdu-student.png'
+    Save-Preview 'images\FinEdu-student.png'
 
     # Learning coach: fifth mode, student only — welcome, example chips and archive entry.
     $studentModes[3].GetCurrentPattern([SelectionItemPattern]::Pattern).Select()
@@ -484,7 +486,7 @@ try {
         if (!(Find-VisibleByName $label)) { throw "Missing coach example: $label" }
     }
     if ((Find-Control Run).Current.Name -ne '发送问题') { throw 'Coach composer is not a conversation composer.' }
-    Save-Preview 'FinEdu-coach.png'
+    Save-Preview 'images\FinEdu-coach.png'
     Save-Evidence '05-coach-welcome.png'
 
     # Learning archive is now an in-window view: default reports tab, six tabs, in-place report preview, Word export.
@@ -504,7 +506,7 @@ try {
     if ((Get-Root).Current.Name -eq '学习档案') { throw 'The main window was replaced by an archive window.' }
     if (!(Find-WindowText $root '2026-W51 学习周报')) { throw 'Archive report row title missing.' }
     Assert-WindowTextAbsent $root '*基线分*' 'Profile rendered on the default reports tab.'
-    Save-Preview 'FinEdu-archive.png'
+    Save-Preview 'images\FinEdu-archive.png'
     Save-Evidence '06-archive-reports-default.png'
 
     Click ArchiveTab_skill
@@ -696,7 +698,7 @@ try {
     Click Grade_4
     $null = Wait-For { (Find-Control RoundMistakes).Current.Name -like '*漏乘*' } 'per-round mistake'
     if ((Find-Control ReportTitle).Current.Name -notlike '*1–5*') { throw 'Unexpected AI report range.' }
-    Save-Preview 'FinEdu-workspace.png'
+    Save-Preview 'images\FinEdu-workspace.png'
     Save-Evidence '02-memory-restarted.png'
     Click 'MemoryDelete_mem_fixture01'
     $null = Wait-For {
