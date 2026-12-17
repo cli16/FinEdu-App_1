@@ -34,7 +34,7 @@
         <Grid DockPanel.Dock="Top" Margin="2,0,0,12">
             <StackPanel Orientation="Horizontal">
                 <TextBlock Text="学习档案" FontSize="25" FontWeight="Bold" Foreground="{StaticResource Ink}"/>
-                <TextBlock Text="由学习教练在对话中自动读写，保存在本机工作区" FontSize="12.5" Foreground="{StaticResource Muted}"
+                <TextBlock Text="画像、周计划与周报经你确认后保存在本机" FontSize="12.5" Foreground="{StaticResource Muted}"
                            VerticalAlignment="Bottom" Margin="12,0,0,6"/>
             </StackPanel>
         </Grid>
@@ -75,8 +75,9 @@
                         <Button x:Name="TabReports" Style="{StaticResource NavButton}" Content="周报" Click="TabClick" Tag="reports"
                                 AutomationProperties.Name="周报" AutomationProperties.AutomationId="ArchiveTab_reports"/>
                         <Border Height="1" Background="{StaticResource Line}" Margin="10,10,10,10"/>
-                        <TextBlock Style="{StaticResource Hint}" Margin="12,0,8,0"
-                                   Text="档案就是工作区里的真实文件：画像、周计划、进度、错题本与周报，由学习教练在学习过程中自动写入。"/>
+                        <CheckBox x:Name="ReminderSwitch" Content="学习提醒" Margin="10,2" FontSize="13" Click="ToggleReminder"/>
+                        <TextBlock Style="{StaticResource Hint}" Margin="10,6,6,0"
+                                   Text="每天 20:00 提醒复习，周日同时推送周报。仅在学生端显示，错过后登录补发。"/>
                     </StackPanel>
                 </ScrollViewer>
             </Border>
@@ -97,7 +98,7 @@
                                            Text="由目标诊断与日常批改沉淀：学习目标、可用时间、基线分、掌握度与学习偏好。"/>
                                 <local:MarkdownView x:Name="ProfileBody" FontSize="14" Margin="0,10,0,0"/>
                                 <TextBlock x:Name="ProfileEmpty" Style="{StaticResource Hint}" FontSize="14" Margin="0,20,0,0"
-                                           Visibility="Collapsed" Text="还没有学习者画像；和教练完成一次目标诊断后会自动生成。"/>
+                                           Visibility="Collapsed" Text="还没有学习者画像；和教练完成目标诊断后请确认写入。"/>
                             </StackPanel>
                             <StackPanel x:Name="PlanPage" Visibility="Collapsed">
                                 <TextBlock Text="周计划" FontSize="21" FontWeight="Bold"/>
@@ -108,7 +109,10 @@
                                            Visibility="Collapsed" Text="还没有周计划；在「学习教练」里生成并确认周计划后会自动写入。"/>
                             </StackPanel>
                             <StackPanel x:Name="ProgressPage" Visibility="Collapsed">
-                                <TextBlock Text="进度" FontSize="21" FontWeight="Bold"/>
+                                <DockPanel>
+                                    <Button x:Name="ExportProgress" DockPanel.Dock="Right" Content="导出 Excel" Click="ExportProgressClick" FontSize="12" Padding="12,6"/>
+                                    <TextBlock Text="进度" FontSize="21" FontWeight="Bold"/>
+                                </DockPanel>
                                 <TextBlock x:Name="ProgressSummary" Style="{StaticResource Hint}" FontSize="13.5" Margin="0,8,0,0"
                                            Foreground="{StaticResource Ink}"/>
                                 <TextBlock x:Name="ProgressEmpty" Style="{StaticResource Hint}" FontSize="14" Margin="0,20,0,0"
@@ -131,7 +135,7 @@
                             <StackPanel x:Name="ReportsPage" Visibility="Collapsed">
                                 <TextBlock Text="周报" FontSize="21" FontWeight="Bold"/>
                                 <TextBlock Style="{StaticResource Hint}" Margin="0,6,0,0"
-                                           Text="每周复盘后生成；可应用内查看，也可导出 Word 保存到档案的 reports 文件夹。"/>
+                                           Text="每周复盘并确认后归档。可在此查看，或导出 Word 讲义、PPT 到本机 reports 文件夹。"/>
                                 <TextBlock x:Name="ReportsEmpty" Style="{StaticResource Hint}" FontSize="14" Margin="0,20,0,0"
                                            Visibility="Collapsed" Text="还没有周报；在「学习教练」里完成一次周复盘后，周报会出现在这里。"/>
                                 <ItemsControl x:Name="ReportList" Margin="0,10,0,0"/>

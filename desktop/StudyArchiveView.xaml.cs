@@ -39,6 +39,9 @@ public partial class StudyArchiveView : UserControl
 
     /// <summary>Raised after the view has closed itself because 返回学习教练 was clicked.</summary>
     public event Action? Back;
+    internal event Action<bool>? ReminderChanged;
+    internal void SetReminder(bool enabled) => ReminderSwitch.IsChecked = enabled;
+    private void ToggleReminder(object sender, RoutedEventArgs e) => ReminderChanged?.Invoke(ReminderSwitch.IsChecked == true);
 
     public StudyArchiveView()
     {
@@ -223,37 +226,51 @@ public partial class StudyArchiveView : UserControl
         ContentScroll.ScrollToVerticalOffset(0);
     }
 
-    private async Task ExportReportAsync(StudyReport report, Button button)
+    private async void ExportProgressClick(object sender, RoutedEventArgs e)
     {
-        if (exporting || closed == null) return;
+        if (snapshot?.Progress is { } progress)
+            await ExportAsync("progress", "progress.xlsx", "Excel", ExportProgress, () => StudyOffice.Progress(progress));
+    }
+
+    private async Task ExportAsync(string folder, string name, string format, Button button, Func<byte[]> build)
+    {
+        if (busy || exporting || closed == null || service?.Username != "student" || service.AuthLost) return;
         var version = loadVersion;
         var token = closed.Token;
-        var week = report.Week ?? "";
-        if (week.Length == 0) return;
+        var dir = Path.Combine(archiveDir, folder);
+        var path = Path.Combine(dir, name);
+        var replace = File.Exists(path);
+        if (replace && MessageBox.Show(Window.GetWindow(this), $"要替换已有的 {name} 吗？", "确认覆盖",
+            MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
         exporting = true;
+        RefreshButton.IsEnabled = false;
         button.IsEnabled = false;
-        ArchiveStatus.Text = "正在导出 Word…";
-        var markdown = report.Markdown ?? "";
+        ArchiveStatus.Text = $"正在导出 {format}…";
         try
         {
-            var dir = Path.Combine(archiveDir, "reports");
+            var bytes = await Task.Run(build, token);
+            if (version != loadVersion || token.IsCancellationRequested) return;
             Directory.CreateDirectory(dir);
-            var path = Path.Combine(dir, week + ".docx");
-            var bytes = await Task.Run(() => WorksheetDocx.BuildReport(week, markdown));
-            if (version != loadVersion || token.IsCancellationRequested) return;
-            await File.WriteAllBytesAsync(path, bytes);
-            if (version != loadVersion || token.IsCancellationRequested) return;
-            ArchiveStatus.Text = "已导出 Word：reports/" + week + ".docx";
+            var temp = Path.Combine(dir, Guid.NewGuid().ToString("N") + ".tmp");
+            try
+            {
+                await File.WriteAllBytesAsync(temp, bytes, token);
+                if (version != loadVersion || token.IsCancellationRequested || service?.Username != "student" || service.AuthLost) return;
+                File.Move(temp, path, replace);
+            }
+            finally { File.Delete(temp); }
+            ArchiveStatus.Text = $"已导出 {format}：{folder}/{name}";
         }
         catch (Exception)
         {
-            if (version == loadVersion && !token.IsCancellationRequested) ArchiveStatus.Text = "导出 Word 失败，请检查学习档案文件夹。";
+            if (version == loadVersion && !token.IsCancellationRequested) ArchiveStatus.Text = $"导出 {format} 失败，请检查本机文件夹或关闭占用文件。";
         }
         finally
         {
             if (version == loadVersion)
             {
                 exporting = false;
+                RefreshButton.IsEnabled = true;
                 if (!token.IsCancellationRequested) button.IsEnabled = true;
             }
         }
@@ -327,6 +344,7 @@ public partial class StudyArchiveView : UserControl
         var streak = progress?.Streak ?? 0;
         var week = progress?.Week ?? "";
         var hasProgress = streak > 0 || tasks.Count > 0 || mastery.Count > 0 || week.Length > 0;
+        ExportProgress.IsEnabled = hasProgress;
 
         ProgressBody.Visibility = hasProgress ? Visibility.Visible : Visibility.Collapsed;
         ProgressSummary.Visibility = hasProgress ? Visibility.Visible : Visibility.Collapsed;
@@ -488,8 +506,13 @@ public partial class StudyArchiveView : UserControl
         var export = new Button { Content = "导出 Word", FontSize = 12, Padding = new Thickness(12, 6, 12, 6) };
         AutomationProperties.SetName(export, "导出 Word：" + week);
         AutomationProperties.SetAutomationId(export, "ArchiveReportExport_" + week);
-        export.Click += async (_, _) => await ExportReportAsync(report, export);
+        export.Click += async (_, _) => await ExportAsync("reports", week + ".docx", "Word", export,
+            () => WorksheetDocx.BuildReport(week, report.Markdown));
         actions.Children.Add(export);
+        var ppt = new Button { Content = "导出 PPT", FontSize = 12, Padding = new Thickness(10, 6, 10, 6), Margin = new Thickness(6, 0, 0, 0) };
+        AutomationProperties.SetAutomationId(ppt, "ArchiveReportSlides_" + week);
+        ppt.Click += async (_, _) => await ExportAsync("reports", week + ".pptx", "PPT", ppt, () => StudyOffice.Slides(report));
+        actions.Children.Add(ppt);
 
         Grid.SetColumn(actions, 1);
         grid.Children.Add(actions);
